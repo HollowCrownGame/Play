@@ -295,7 +295,9 @@ heater: { name: 'Heater Shield', kind: 'shield', model: 'heater', icon: '', abso
     I.quick = (d.quick || [null, null, null, null]).slice(0, 4);
     return true;
   }
+  const guest = () => !!(HC.Access && HC.Access.guest);       // guest demo: a fresh starter kit, never saved
   I.load = async function () {
+    if (guest()) { starterKit(); I.loaded = true; changed(); return; }
     let d = null;
     try { if (O() && O().ready && O().uid) d = await O().loadInv(); } catch (e) { console.warn('inventory load', e); }
     if (!d) { try { d = JSON.parse(localStorage.getItem(LKEY())); } catch (e) { } }
@@ -304,11 +306,12 @@ heater: { name: 'Heater Shield', kind: 'shield', model: 'heater', icon: '', abso
   };
   I.save = async function () {
     clearTimeout(saveT);
+    if (guest()) return;
     const d = { items: I.inv, equip: I.equip, quick: I.quick, at: Date.now() };
     try { localStorage.setItem(LKEY(), JSON.stringify(d)); } catch (e) { }
     try { if (I.loaded && O() && O().ready && O().uid) await O().saveInv(JSON.parse(JSON.stringify(d))); } catch (e) { console.warn('inventory save', e); }
   };
-  addEventListener('beforeunload', () => { try { localStorage.setItem(LKEY(), JSON.stringify({ items: I.inv, equip: I.equip, quick: I.quick, at: Date.now() })); } catch (e) { } });
+  addEventListener('beforeunload', () => { if (guest()) return; try { localStorage.setItem(LKEY(), JSON.stringify({ items: I.inv, equip: I.equip, quick: I.quick, at: Date.now() })); } catch (e) { } });
 
   // ================================================================ using items (in a journey)
   I.use = function (k) {

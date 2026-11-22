@@ -644,6 +644,9 @@
       L.fingers.forEach(([b, q]) => b.quaternion.slerp(q, L.w));
       h.updateMatrixWorld(true);
     }
+    setOpacity(o) { this.rig.setOpacity(o); }      // (the Ghost effect and Cleanse command call this on the avatar)
+    // play a clip for `dur` seconds over whatever the character is doing (o: { loop, ts })
+    setPose(clip, dur, o = {}) { if (!HC.CLIPS || !HC.CLIPS[clip]) return; this.pose = { clip, until: performance.now() + dur * 1000, fresh: true, loop: !!o.loop, ts: o.ts || 1 }; }
     // Lab Rat: swap the human for the rat model (models/rat.glb: body + head + tail pieces)
     setRat(on) {
       on = !!on && !!(HC.assets && HC.assets.rat);
@@ -883,7 +886,13 @@
       const moving = this.speed > 0.3, P = loco(arm ? 'Idle_Loop' : (S.idle || 'Sword_Idle'), sfx);
       let layer = arm ? ['Idle_Torch_Loop', {}, 'rarm'] : null;
       if (a !== 'idle' || moving) { this.idleT = 0; if (this.fidget) this.fidget = null; }
-      switch (a) {
+      // a pose set from outside (js/extras.js: Gojo's techniques): upper body only while walking
+      const PO = this.pose && this.pose.until > performance.now() ? this.pose : (this.pose = null);
+      if (PO && !['downed', 'roll', 'hurt', 'drive'].includes(a)) {
+        if (moving) { layer = [PO.clip, { loop: !!PO.loop, ts: PO.ts || 1 }, 'upper']; r.moveLegs(this.speed, P); }
+        else if (PO.fresh || this.wasLayered) r.play(PO.clip, { loop: !!PO.loop, restart: true, ts: PO.ts || 1, fade: 0.1 });
+        PO.fresh = false;
+      } else switch (a) {
         case 'attack': case 'heavy': case 'charge': {
           const at = this.atk || S[a === 'attack' ? 'light' : 'heavy'];
           if (this.style === 'crossbow') {
@@ -1164,6 +1173,11 @@
         const me = HC.Game.api.me();
         if (me && Math.abs(me.pos.x - p.pos.x) + Math.abs(me.pos.z - p.pos.z) < 3.5) { p.whizzed = true; HC.Audio.play('arrow_fly', p.pos, 1.0); }
       }
+      // an arrow from your bow into the far-off pale figure (the horror director's apparition) - see G.appShot
+      if (p.friendly && p.sim && !dead && p.type === 'arrow' && HC.Game.app && HC.Game.app.on && HC.Game.appShot) {
+        const ap = HC.Game.app.rig.root.position, dy = p.pos.y - ap.y;
+        if (Math.hypot(ap.x - p.pos.x, ap.z - p.pos.z) < 1.0 && dy > -0.2 && dy < 3.4) { dead = true; HC.Game.appShot(p); }
+      }
       // the local player's own shots: hit enemies (the hit goes through the normal damage path in game.js)
       if (p.friendly && p.sim && !dead) HC.Game.enemies.forEach(e => {
         if (dead || !e.alive || !e.root.visible || p.hit.has(e.id)) return;
@@ -1224,6 +1238,7 @@
   SETS.king = { ...SETS.boss, walkSpeed: 1.4 * 1.75, runSpeed: 3.6 * 1.75 };
   SETS.unseen = { ...SETS.boss, idle: 'Zombie_Idle_Loop', idleTs: 0.25, walk: 'Zombie_Walk_Fwd_Loop', run: 'Sprint_Loop', over: 'Zombie_Scratch', side: 'Zombie_Scratch', thrust: 'Melee_Hook',
     walkSpeed: 1.0 * 2.0, runSpeed: 6.0 * 2.0, hit: 'Hit_Head', intro: 'LayToIdle' };
+  SETS.onlooker = { ...SETS.unseen, walk: 'Walk_Formal_Loop', run: 'Sprint_Loop', walkSpeed: 1.4 * 1.8, runSpeed: 6.0 * 1.8, intro: 'Idle_Rail_Call' };
 
   const BOSSES = HC.BOSSES = {
     sentinel: { asset: 'sentinel', name: 'The Weeping Sentinel', title: 'Mourner of Blackroot', hp: 1400, speed: 2.0, run: 3.0, r: 1.5, h: 4.3, poise: 160, ash: 2500, sigil: 'tears',
@@ -1273,6 +1288,17 @@
         { n: 'behind', kind: 'blink', w: 0.15, a: 0.15, rec: 0.1, anim: 'idle', min: 7, max: 60, weight: 0.7, next: 'rend' },
         { n: 'dread', kind: 'summon', w: 1.0, a: 0.5, rec: 0.8, type: 'wraith', count: 2, anim: 'both', min: 0, max: 60, phase: 2, once: true },
         { n: 'grasp', kind: 'erupt', w: 1.0, a: 1.2, rec: 0.9, dmg: 26, anim: 'both', min: 4, max: 40, phase: 2, color: 0x202028 }] },
+    // the secret one: the pale figure that stands far off, watching, and vanishes when you come near. Put an arrow
+    // in it (game.js G.appShot) and it stops watching.
+    onlooker: { asset: 'watcher', name: 'The Onlooker', title: 'It Was Always There', hp: 2300, speed: 2.6, run: 6.8, r: 0.8, h: 4.6, poise: 150, ash: 9000, scale: 1.8,
+      attacks: [{ n: 'reach', kind: 'melee', w: 0.35, a: 0.3, rec: 0.6, range: 4.4, arc: 1.8, dmg: 32, anim: 'over', min: 0, max: 4.8, next: 'reach2' },
+        { n: 'reach2', kind: 'melee', w: 0.3, a: 0.3, rec: 0.9, range: 4.4, arc: 1.8, dmg: 32, anim: 'side', min: 99, max: 99 },
+        { n: 'closer', kind: 'blink', w: 0.15, a: 0.15, rec: 0.1, anim: 'idle', min: 6, max: 60, weight: 1.0, next: 'reach' },
+        { n: 'gaze', kind: 'volley', w: 0.8, a: 0.35, rec: 0.8, dmg: 20, proj: 'pale', count: 7, anim: 'both', min: 5, max: 45 },
+        { n: 'stride', kind: 'lunge', w: 0.6, a: 0.5, rec: 1.0, dmg: 30, speed: 17, anim: 'thrust', min: 5, max: 18 },
+        { n: 'hush', kind: 'wave', w: 1.0, a: 0.4, rec: 1.0, dmg: 24, ring: 18, anim: 'both', min: 0, max: 14, color: 0xe8e4dc },
+        { n: 'company', kind: 'summon', w: 1.0, a: 0.5, rec: 0.8, type: 'wraith', count: 3, anim: 'both', min: 0, max: 60, phase: 2, once: true },
+        { n: 'roots', kind: 'erupt', w: 1.0, a: 1.2, rec: 0.9, dmg: 28, anim: 'both', min: 4, max: 40, phase: 2, color: 0xd8d4cc }] },
   };
 
   class Enemy {

@@ -13,6 +13,8 @@
   O.validName = n => /^[A-Za-z0-9 _-]{3,14}$/.test(n) && n.trim() === n;
   const newUser = (uid, o) => Object.assign({ uid, name: '', nameLower: '', admin: false, role: '', via: '', banUntil: 0, banReason: '', bannedBy: '', mutedUntil: 0, created: Date.now() }, o);
   O.isBanned = u => !!u && u.banUntil > Date.now();
+  O.isDeactivated = u => !!u && u.deactivated === true;
+  O.isOff = u => O.isBanned(u) || O.isDeactivated(u);       // banned or deactivated: no play, no commands
   const CODE_ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';     // no 0/O or 1/I to mix up
   const randCode = n => { const a = new Uint32Array(n); crypto.getRandomValues(a); return Array.from(a, x => CODE_ALPHA[x % CODE_ALPHA.length]).join(''); };
 
@@ -177,6 +179,10 @@
   O.unban = uid => B.update('users/' + uid, { banUntil: 0, banReason: '', bannedBy: '' });
   O.mute = (uid, minutes) => B.update('users/' + uid, { mutedUntil: minutes ? Date.now() + minutes * 60000 : 0 });
   O.revoke = uid => B.del('users/' + uid);
+  // deactivate: the account (name, satchel, rank) is kept but cannot play until it is reactivated.
+  // by = the name of who did it, or 'self' when the player deactivated their own account.
+  O.deactivate = (uid, by) => B.update('users/' + uid, { deactivated: true, deactivatedBy: String(by || '').slice(0, 14) });
+  O.reactivate = uid => B.update('users/' + uid, { deactivated: false, deactivatedBy: '' });
 
   O.listRoles = () => B.list('roles');
   O.watchRoles = cb => B.watchCol('roles', cb);
@@ -217,6 +223,7 @@
     if (!t || t.expires < Date.now()) throw err('expired', 'That code is wrong or has run out. Make a new one on your other device.');
     if (t.from === O.uid) throw err('self', 'That code is for this device already - type it on your other device.');
     const src = await B.get('users/' + t.from); if (!src) throw err('gone', 'That account no longer exists.');
+    if (src.deactivated) throw err('gone', 'That account is deactivated.');
     const mine = await O.self();
     if (mine) {
       if (!replaceOwn) throw err('hasAccount', 'This device already has an account.');

@@ -43,6 +43,7 @@
       loader.parse(buf.buffer, '', g => {
         if (HC.lowMem) shrinkTextures(g.scene, [512, 256, 128][HC.safeLevel] || 128);
         HC.assets[name] = g.scene;
+        if (g.animations && g.animations.length) (HC.assetClips = HC.assetClips || {})[name] = g.animations;   // forms with their own clips (js/extras.js)
         if (name === 'anims') { HC.CLIPS = {}; g.animations.forEach(c => { HC.CLIPS[c.name] = c; }); }
         done();
       }, e => { console.error('model', name, e); done(); });
@@ -119,7 +120,7 @@
   const SV = () => HC.Settings.v;
   function readOpts() {
     opt.name = ($('inName').value.trim() || 'Traveler').slice(0, 14); opt.bloom = SV().bloom; opt.sens = SV().sens;
-    try { localStorage.setItem('hc_name', opt.name); } catch (e) { }
+    if (!(HC.Access && HC.Access.guest)) try { localStorage.setItem('hc_name', opt.name); } catch (e) { }
     if (HC.safeLevel < 2) { A.init(); A.resume(); }
     HC.Settings.apply();
   }
@@ -187,7 +188,7 @@
   }
   // where you are, for admins running commands from other worlds
   function presence() {
-    if (!OL() || !me) return;
+    if (!OL() || !me || (HC.Access && HC.Access.guest)) return;
     OL().setPresence({ name: me.name, where: Net.mode === 'solo' ? 'solo' : (G.worldCode || Net.code || '?'), pid: Net.pid, pub: !!G.isPublic }).catch(() => { });
     clearTimeout(G.presT); G.presT = setTimeout(presence, 20000);
   }
@@ -246,7 +247,7 @@
   // the equipped weapon (from the satchel, js/items.js) -> the model in your hand + trinket stats
   function applyLoadout() {
     if (!me) return;
-    const w = me.rat ? null : HC.Items.weapon(), v = HC.Items.visual(w ? w.b : null, w ? w.r : 0);   // a rat holds nothing
+    const w = me.rat || me.form ? null : HC.Items.weapon(), v = HC.Items.visual(w ? w.b : null, w ? w.r : 0);   // a rat (or another form) holds nothing
     me.wb = w ? w.b : ''; me.wr = w ? w.r : 0;
     me.avatar.setWeapon(w ? v.model : null, me.rat ? 'rat' : w ? v.style : 'unarmed', v.glow, v.amt);
     me.armorCode = HC.Items.armorCode(); me.avatar.setArmor(HC.Items.armorVisual(me.armorCode));
@@ -308,6 +309,10 @@
       unseen: add('unseen', new V3(-300, W.heightAt(-300, 60), 60), { yaw: 0 }),
     };
     G.bossE.unseen.root.scale.setScalar(G.bossE.unseen.cfg.scale || 1);
+    // the secret boss: the pale far-off figure, woken by an arrow (see G.appShot / 'onlookerWake')
+    G.bossE.onlooker = add('onlooker', new V3(-320, W.heightAt(-320, -320), -320), { yaw: 0 });
+    G.bossE.onlooker.root.scale.setScalar(G.bossE.onlooker.cfg.scale || 1);
+    G.bossE.onlooker.rig.mats.forEach(m => { if (m.color) m.color.lerp(new THREE.Color(0xe8e2d6), 0.75); if (m.emissive) { m.emissive.setHex(0x2a2824); m.userData.baseEmissive = m.emissive.clone(); } });
     G.summonN = 0;
   }
   G.onEnemyDeath = function (e) {
@@ -338,6 +343,7 @@
       king: { inside: dun('below', 58), fog: 'king', relic: 'shard' },
       // no arena: the fight is wherever the Watcher was shot, and ends if everyone flees (see bossHost)
       unseen: { inside: p => !!G.unseenAwake && p.pos.x < 1500 && p.pos.distanceTo(G.bossE.unseen.pos) < 80 },
+      onlooker: { inside: p => !!G.onlookerAwake && p.pos.x < 1500 && p.pos.distanceTo(G.bossE.onlooker.pos) < 95 },
     };
     // a ring of pale fog shows the arena boundary for outdoor fights
     const mk = a => { const m = new THREE.Mesh(new THREE.CylinderGeometry(a.r, a.r, 9, 48, 1, true), new THREE.MeshBasicMaterial({ color: 0xc8b89a, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false, toneMapped: false })); m.position.set(a.x, W.heightAt(a.x, a.z) + 4, a.z); scene.add(m); return m; };
@@ -346,6 +352,7 @@
   function bossHost() {
     // the Unseen has no walls: if every player gets far away from it, it fades back into the trees
     if (G.activeBoss === 'unseen' && ![...G.players.values()].some(p => !p.downed && p.hp > 0 && p.pos.x < 1500 && p.pos.distanceTo(G.bossE.unseen.pos) < 110)) { event({ t: 'bossReset' }); return; }
+    if (G.activeBoss === 'onlooker' && ![...G.players.values()].some(p => !p.downed && p.hp > 0 && p.pos.x < 1500 && p.pos.distanceTo(G.bossE.onlooker.pos) < 130)) { event({ t: 'bossReset' }); return; }
     if (G.activeBoss) return;
     for (const key in G.bosses) {
       if (G.flags['dead_' + key]) continue;
@@ -372,6 +379,28 @@
     if (B.arena) B.arena.on = false;
     if (B.fog) W.fogWall = null;
     G.activeBoss = null; A.bossMusic(false); show('bossbar', false);
+    if (key === 'onlooker') {
+      G.onlookerAwake = false;
+      const b = G.bossE.onlooker;
+      if (!won) {
+        HC.FX.spawn('dust', b.pos.clone().setY(b.pos.y + 1.5)); A.play('whisper', b.pos, 1.2);
+        if (Net.isHost()) b.reset();
+        b.root.visible = false;
+        message('The Onlooker steps back into the distance. It is still watching.');
+        return;
+      }
+      G.flags.dead_onlooker = true;
+      areaBanner('THE ONLOOKER LOOKS AWAY');
+      A.play('jingle_win', null, 0.55, { delay: 1.2 }); A.play('bell', null, 0.6, { delay: 2 });
+      setTimeout(() => message('Nothing stands on the far hills any more. For the first time, you are not being watched.'), 2500);
+      // what it leaves: an Unholy weapon and a fistful of ashes
+      if (Net.isHost() && HC.Items) {
+        const pick = ['scythe', 'greatsword', 'katana', 'halberd'].find(k => HC.Items.BASES[k]);
+        if (pick) HC.Items.dropAt(HC.Items.make(pick, 6, 1), pos.clone(), 0);
+        HC.Items.dropAt(HC.Items.random(1), pos.clone(), 1); HC.Items.dropAt(HC.Items.random(1), pos.clone(), 2);
+      }
+      return;
+    }
     if (key === 'unseen') {
       G.unseenAwake = false;
       if (!won) {
@@ -430,10 +459,22 @@
       case 'moon': bloodMoon(!!e.on); break;
       case 'chat': chatLine(e.from, e.text, e.tag, e.color); break;
       case 'adm': if (HC.Access) HC.Access.apply(e); break;
+      case 'xfx': if (HC.Extras) HC.Extras.onEvent(e); break;          // js/extras.js: forms' techniques, the traitor game
       case 'ping': HC.FX.spawn('pingMark', vec(e.pos), { color: HC.PLAYER_COLORS[e.slot % 4] }); A.play('ping', vec(e.pos), 1.2); break;
       case 'spawn': if (!G.enemies.has(e.id)) { const en = new HC.Enemy(e.id, e.type, vec(e.pos)); en.summoned = true; G.enemies.set(e.id, en); en.setState(S.chase); } break;
       case 'bossIntro': startBossIntro(e.key); break;
-      case 'bossPhase': A.bossMusic(true, 2); if (G.bossE[e.key]) A.play('laugh', G.bossE[e.key].pos, 1.2); areaBanner({ sentinel: 'THE SENTINEL WEEPS NO MORE', brother: 'IT SPEAKS WITH YOUR VOICE', bellbearer: 'THE BELL CRACKS', corvane: 'THE CAPTAIN REMEMBERS HIS OATH', king: 'THE KING REMEMBERS HIS OATH', unseen: 'IT IS EVERYWHERE YOU ARE NOT LOOKING' }[e.key] || ''); break;
+      case 'bossPhase': A.bossMusic(true, 2); if (G.bossE[e.key]) A.play('laugh', G.bossE[e.key].pos, 1.2); areaBanner({ sentinel: 'THE SENTINEL WEEPS NO MORE', brother: 'IT SPEAKS WITH YOUR VOICE', bellbearer: 'THE BELL CRACKS', corvane: 'THE CAPTAIN REMEMBERS HIS OATH', king: 'THE KING REMEMBERS HIS OATH', unseen: 'IT IS EVERYWHERE YOU ARE NOT LOOKING', onlooker: 'IT IS SO MUCH CLOSER NOW' }[e.key] || ''); break;
+      case 'onlookerWake': {
+        // someone put an arrow in the far-off pale figure: it stops watching and comes
+        if (G.onlookerAwake || G.flags.dead_onlooker || G.activeBoss) break;
+        G.onlookerAwake = true;
+        if (G.app) { G.app.on = false; G.app.rig.root.visible = false; }
+        const p = vec(e.pos); HC.FX.spawn('dust', p.clone().setY(p.y + 1.5)); HC.FX.spawn('ring', p, { color: 0xe8e4dc, r: 9, life: 1.4 });
+        A.play('laugh', p, 1.3); A.play('screech', p, 1.4, { delay: 1.0 }); A.play('bell', null, 0.7, { delay: 1.6 }); G.shakeA = Math.max(G.shakeA || 0, 0.7);
+        message(`${String(e.by || 'Someone').slice(0, 14)} put an arrow in the figure on the hill. It has stopped watching. It is coming.`);
+        if (Net.isHost()) { const b = G.bossE.onlooker; b.pos.copy(p); b.netPos.copy(p); b.home.copy(p); b.root.position.copy(p); }
+        break;
+      }
       case 'gfire': {
         // somebody else's gunshot: hear it, see the flash and the tracer
         if (e.by === Net.pid) break;
@@ -531,7 +572,7 @@
   }
   function playerState(p) {
     return { t: 'st', id: p.id, x: +p.pos.x.toFixed(2), y: +p.pos.y.toFixed(2), z: +p.pos.z.toFixed(2), yaw: +p.yaw.toFixed(2), look: +p.look.toFixed(2), act: p.act,
-      at: +(p.actT || p.avatar.actT || 0).toFixed(2), ad: +(p.actDur || p.avatar.actDur || 0).toFixed(2), sp: +(p.avatar.speed).toFixed(1), hp: Math.round(p.hp), mhp: p.maxHp, dn: p.downed ? 1 : 0, ln: p.lantern ? 1 : 0, cb: p.avatar.combo || 0, w: p.wb || '', wr: p.wr || 0, dw: +(p.avatar.draw || 0).toFixed(2), ch: +(p.avatar.charge || 0).toFixed(2), pt: +(p.avatar.pitch || 0).toFixed(2), ar: p.armorCode || '', fl: p.avatar.air ? 1 : 0, sh: p.shieldCode || '', cr: p.car ? p.car.net() : 0, lk: p.lookCode || '', rt: p.rat ? 1 : 0 };
+      at: +(p.actT || p.avatar.actT || 0).toFixed(2), ad: +(p.actDur || p.avatar.actDur || 0).toFixed(2), sp: +(p.avatar.speed).toFixed(1), hp: Math.round(p.hp), mhp: p.maxHp, dn: p.downed ? 1 : 0, ln: p.lantern ? 1 : 0, cb: p.avatar.combo || 0, w: p.wb || '', wr: p.wr || 0, dw: +(p.avatar.draw || 0).toFixed(2), ch: +(p.avatar.charge || 0).toFixed(2), pt: +(p.avatar.pitch || 0).toFixed(2), ar: p.armorCode || '', fl: p.avatar.air ? 1 : 0, sh: p.shieldCode || '', cr: p.car ? p.car.net() : 0, lk: p.lookCode || '', rt: p.rat ? 1 : 0, fm: p.form || '' };
   }
   function applyPlayerState(p, s) {
     p.netPos.set(s.x, s.y, s.z); p.netYaw = s.yaw; p.look = s.look; p.hp = s.hp; p.maxHp = s.mhp; p.downed = !!s.dn;
@@ -539,8 +580,9 @@
       p.avatar.draw = s.dw || 0; p.avatar.charge = s.ch || 0; p.avatar.pitch = s.pt || 0; if (s.ar !== undefined && s.ar !== p.armorCode) { p.armorCode = s.ar; p.avatar.setArmor(HC.Items.armorVisual(s.ar)); } }
     if (!p.local && s.w !== undefined && (p.wb !== s.w || p.wr !== s.wr)) {
       p.wb = s.w; p.wr = s.wr; const v = HC.Items.visual(s.w || null, s.wr);
-      p.avatar.setWeapon(s.w && !s.rt ? v.model : null, s.rt ? 'rat' : s.w ? v.style : 'unarmed', v.glow, v.amt);
+      p.avatar.setWeapon(s.w && !s.rt && !s.fm ? v.model : null, s.rt ? 'rat' : s.w && !s.fm ? v.style : 'unarmed', v.glow, v.amt);
     }
+    if (!p.local && (s.fm || '') !== (p.form || '') && HC.Extras) { HC.Extras.setForm(p, s.fm || ''); p.wb = null; }   // js/extras.js player forms
     if (p.act !== s.act) {
       p.avatar.actT = s.at;
       // teammates' swings and rolls (their own client plays them for them)
@@ -1066,6 +1108,7 @@
   function receiveDamage(dmg, src, kind) {
     if (!me || me.downed || me.dead || G.ended) return;
     if (me.god && kind !== 'admin') return;
+    if (me.infinity && kind !== 'admin' && kind !== 'watcher') { if (HC.Extras) HC.Extras.infinityBlock(src); return; }   // Gojo's Infinity
     if (me.iframes > 0 && kind !== 'watcher' && kind !== 'admin') return;
     if (kind !== 'admin') dmg *= (me.defMul || 1) * (G.bloodMoon ? 1.4 : 1);   // the blood moon hits 40% harder
     if (me.fx && kind !== 'admin') dmg *= (me.fx.curse > 0 ? 2 : 1) * (me.fx.bless > 0 ? 0.5 : 1);
@@ -1401,6 +1444,23 @@
   }
 
   // ================================================================ horror director (local, per player)
+  // the far-off pale figure: stands 48-70 m ahead, watching, gone if you come within 36 m. (Also the /apparition command.)
+  G.spawnApparition = function (dist) {
+    if (!me || me.pos.x > 1500) return false;
+    if (!G.app) { const ap = new HC.Rig('watcher'); ap.root.visible = false; scene.add(ap.root); ap.play('Idle_Loop', { at: 0.3 }); ap.update(0.01); ap.frozen = true; G.app = { rig: ap, on: false }; }
+    const a = me.camYaw + (Math.random() - 0.5) * 0.9, r = dist || 48 + Math.random() * 22, x = me.pos.x + Math.sin(a) * r, z = me.pos.z + Math.cos(a) * r;
+    if (Math.hypot(x, z) >= 590 || W.heightAt(x, z) <= W.waterAt(x, z)) return false;
+    G.app.rig.root.position.set(x, W.heightAt(x, z), z); G.app.rig.root.visible = true; G.app.on = true; G.app.life = 30;
+    return true;
+  };
+  // an arrow found it
+  G.appShot = function (p) {
+    const ap = G.app.rig.root.position.clone();
+    G.app.on = false; G.app.rig.root.visible = false;
+    HC.FX.spawn('dust', ap.clone().setY(ap.y + 1.5));
+    if (G.onlookerAwake || G.flags.dead_onlooker || G.activeBoss) { A.play('whisper', ap, 1.0); return; }
+    event({ t: 'onlookerWake', pos: [ap.x, ap.y, ap.z], by: me.name });
+  };
   function horror(dt) {
     const H = G.horror, outside = me.pos.x < 1500, zone = me.zone;
     if (G.cine || G.activeBoss) return;
@@ -1413,8 +1473,7 @@
       app.rig.root.rotation.y = Math.atan2(me.pos.x - app.rig.root.position.x, me.pos.z - app.rig.root.position.z);
     } else if (outside && (H.appT -= dt) <= 0) {
       H.appT = 45 + Math.random() * 60;
-      const a = me.camYaw + (Math.random() - 0.5) * 0.9, r = 48 + Math.random() * 22, x = me.pos.x + Math.sin(a) * r, z = me.pos.z + Math.cos(a) * r;
-      if (Math.hypot(x, z) < 590 && W.heightAt(x, z) > W.waterAt(x, z)) { app.rig.root.position.set(x, W.heightAt(x, z), z); app.rig.root.visible = true; app.on = true; app.life = 30; }
+      G.spawnApparition();
     }
     if ((H.stepT -= dt) <= 0) {
       H.stepT = 35 + Math.random() * 50;
@@ -1661,7 +1720,7 @@
       if (host) {
         const near = e.boss || e.type === 'watcher' || ai.some(p => p.pos.distanceTo(e.pos) < 90);
         if (e.slowT > 0) e.slowT -= dt;                                      // frost: half speed while it lasts
-        if (near && (!G.cine || e.boss) && !G.peace) e.hostUpdate(dt * haste * (e.slowT > 0 ? 0.5 : 1), ai);
+        if (near && (!G.cine || e.boss) && !G.peace && !(e.voidT > G.t)) e.hostUpdate(dt * haste * (e.slowT > 0 ? 0.5 : 1), ai);
       } else e.clientUpdate(dt);
       const d = e.pos.distanceTo(camera.position);
       const crowd = (HC.Settings.CROWD || {})[SV().crowd] || 1;                                      // "Enemy detail" setting
@@ -2081,6 +2140,8 @@
     sky.horizon.value.lerp(_c1.setHex(me.zone === 'forest' && dv < 0.5 ? 0x14171a : NIGHT_SKY[0]).lerp(_c2.setHex(DAY_SKY[0]), dv).lerp(_c2.setHex(0xc47a4c), sunset * 0.7).lerp(_c3.setHex(BLOOD_SKY[0]), bl), k);
     sky.zenith.value.lerp(_c1.setHex(NIGHT_SKY[1]).lerp(_c2.setHex(DAY_SKY[1]), dv).lerp(_c3.setHex(BLOOD_SKY[1]), bl), k);
     sky.day.value += (dv - sky.day.value) * k; sky.blood.value += (bl - sky.blood.value) * k;
+    // sky commands (js/morecmds.js): G.skyTint = { h: hex, z: hex, a: 0..1, light: hex } paints over the sky and light
+    if (G.skyTint) { const T = G.skyTint; sky.horizon.value.lerp(_c1.setHex(T.h), T.a); sky.zenith.value.lerp(_c1.setHex(T.z), T.a); if (T.light != null) hemi.color.lerp(_c1.setHex(T.light), T.a * 0.6); }
     const ex = 1.15 * (SV().brightness || 1) * ((me.fx && me.fx.nightvision > 0) ? 2.4 : 1);
     if (finalPass) finalPass.uniforms.exposure.value = ex; else renderer.toneMappingExposure = ex;
   }
@@ -2120,6 +2181,7 @@
   // used by js/access.js (admin commands)
   G.api = { me: () => me, message, chatLine, areaBanner, floatText, revived, receiveDamage, lock, recalc: () => recalcStats(), drink: drinkItem, throwBomb,
     startAct, grantRelic, ringBell, goDown, respawnAt, travel, camera: () => camera,
+    hitEnemy, loadout: () => applyLoadout(), keys, overlayOpen: () => overlayOpen(), unlock: () => unlockPointer(),
     resetEnemies: () => { if (Net.isHost()) resetWorldOnDeath(); } };
   HC.debug = { tp: (x, z) => { me.pos.set(x, W.heightAt(x, z), z); }, flags: () => G.flags, me: () => me, G, cam: () => camera, W,
     // dev only (local test server): render one frame, optionally from a given camera, and upload it as /shot

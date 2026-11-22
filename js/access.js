@@ -92,6 +92,8 @@
     tempban: { ...ACC, cat: 'Moderation', label: 'Temp ban', desc: 'Ban the account for a while', params: [num('m', 'min', 60, 1, 5256000), txt('reason', 'reason')] },
     ban: { ...ACC, cat: 'Moderation', label: 'Ban', desc: 'Ban the account forever', danger: true, params: [txt('reason', 'reason')] },
     unban: { ...ACC, cat: 'Moderation', label: 'Unban', desc: 'Lift a ban' },
+    deactivate: { ...ACC, cat: 'Moderation', label: 'Deactivate', desc: 'Switch the account off: kept (name, satchel, rank) but cannot play until reactivated. Anyone can /deactivate their own account', danger: true },
+    reactivate: { ...ACC, cat: 'Moderation', label: 'Reactivate', desc: 'Switch a deactivated account back on' },
     // ---- ranks (admins only: a role can never hand out roles, or it could promote itself)
     setrole: { ...ACC, cat: 'Ranks', label: 'Give role', desc: 'Give the picked players a role (its commands + name tag). Make roles in the Maker Panel', adminOnly: true,
       params: [sel('role', 'role', () => { const r = Object.values(AC.roles).map(r => [r.id, r.name]); return r.length ? r : [['', '(no roles yet)']]; }, '')] },
@@ -135,13 +137,33 @@
     killplayers: { ...WD, cat: 'World', label: 'Strike down all', desc: 'Every other player falls', danger: true },
     flag: { ...WD, cat: 'World', label: 'Story flag', desc: 'Open gates, skip bosses... (e.g. key, cryptOpen, citadelOpen, gateOpen, dead_sentinel)', params: [txt('k', 'flag', 'key'), sel('v', 'set', () => [['1', 'on'], ['0', 'off']], '1')] },
   };
+  // ---- admin weapons: one command each (/pistol, /minigun, /corolla...). Admin items can only be held by admins.
+  Object.entries(HC.Items.BASES).filter(([, b]) => b.adminOnly).forEach(([k, b]) => {
+    let id = k.replace(/^gun_/, ''); if (CMDS[id]) id = 'give' + id;
+    CMDS[id] = { ...P, cat: 'Admin weapons', label: b.name, desc: `Give the ${b.name} (Admin rarity). Only admins can hold it`, self: true, adminOnly: true, gun: k, params: [num('n', 'amount', 1, 1, 10)] };
+  });
+  // ---- forms (js/extras.js): run the same command again to turn back
+  Object.assign(CMDS, {
+    gojo: { ...P, cat: 'Forms', label: 'Gojo', desc: 'Become Gojo. Z Lapse Blue (pull), X Reversal Red (blast), T Hollow Purple (hold, release), Y Domain Expansion, U Infinity. Run again to turn back', self: true },
+    flight23: { ...P, cat: 'Forms', label: 'Flight23', desc: 'Become Flight23 (walks, runs and slaps with its own animations). Run again to turn back', self: true },
+    locust: { ...P, cat: 'Forms', label: 'The Locust', desc: 'Become the Locust: towering, fast, and every strike shrieks. Run again to turn back', self: true },
+    unform: { ...P, cat: 'Forms', label: 'Normal form', desc: 'Back to your own body (any form)', self: true },
+    // ---- the traitor game (js/extras.js): hidden traitors, tasks, meetings and votes, all in this world
+    traitor: { ...WD, cat: 'Games', label: 'Traitor game', desc: 'Start a hidden-traitor round for everyone in this world (3+ players; alone = practice). Loyal: finish tasks or vote the traitors out. Traitors: X strike, Z douse the lights',
+      params: [num('traitors', 'traitors', 1, 1, 3), num('killcd', 'kill cooldown s', 25, 5, 120), num('meetings', 'meetings each', 1, 0, 9), num('emcd', 'meeting cooldown s', 20, 0, 120),
+        num('discuss', 'discussion s', 30, 0, 180), num('vote', 'voting s', 45, 10, 300), num('tasks', 'tasks each', 5, 1, 12), num('range', 'kill range m', 2.5, 1, 6),
+        num('radius', 'play area m', 45, 15, 120), num('crewvis', 'loyal vision', 1, 0.25, 3), num('trvis', 'traitor vision', 1.5, 0.25, 3), num('speed', 'speed', 1, 0.5, 2),
+        sel('confirm', 'confirm ejects', () => [['1', 'on'], ['0', 'off']], '1'), sel('anon', 'anonymous votes', () => [['0', 'off'], ['1', 'on']], '0'),
+        sel('lights', 'lights sabotage', () => [['1', 'on'], ['0', 'off']], '1'), sel('ghosts', 'ghosts do tasks', () => [['1', 'on'], ['0', 'off']], '1')] },
+    traitorend: { ...WD, cat: 'Games', label: 'End traitor game', desc: 'Stop the round for everyone and put things back' },
+  });
   const FREE = { help: 'List the commands you can use', players: 'Who is in this journey', whoami: 'Your account and role' };
 
-  AC.isAdmin = () => !!AC.profile && (AC.maker || AC.profile.admin) && !O.isBanned(AC.profile);
+  AC.isAdmin = () => !!AC.profile && !AC.guest && (AC.maker || AC.profile.admin) && !O.isOff(AC.profile);
   AC.role = p => (p && p.role && AC.roles[p.role]) || null;
   AC.can = (cmd, p = AC.profile, maker = AC.maker) => {
     if (FREE[cmd]) return true;
-    if (!p || O.isBanned(p)) return false;
+    if (!p || p.guest || O.isOff(p)) return false;
     const C = CMDS[cmd];
     if (C && C.makerOnly) return !!maker;
     if (C && C.adminOnly) return !!(maker || p.admin);
@@ -177,10 +199,12 @@
     const parts = line.trim().split(/\s+/), cmd = (parts.shift() || '').toLowerCase();
     if (!cmd) return;
     if (FREE[cmd]) {
-      if (cmd === 'help') { const mine = Object.keys(CMDS).filter(c => AC.can(c)); sys('Commands: /help /players /whoami' + (mine.length ? ' ' + mine.map(c => '/' + c).join(' ') : '') + (mine.length ? '  (easier: open the Command menu with F8)' : '')); return; }
+      if (cmd === 'help') { const mine = Object.keys(CMDS).filter(c => AC.can(c)); sys('Commands: /help /players /whoami' + (AC.guest ? '' : ' /deactivate (your own account)') + (mine.length ? ' ' + mine.map(c => '/' + c).join(' ') : '') + (mine.length ? '  (easier: open the Command menu with F8)' : '')); return; }
       if (cmd === 'players') return sys('In this journey: ' + [...G().players.values()].map(p => p.name).join(', '));
-      if (cmd === 'whoami') { const t = tagOf(AC.profile); return sys(`${AC.profile.name}${t ? ' [' + t.tag + ']' : ''}${O.mode === 'local' ? ' (local test mode)' : ''}`); }
+      if (cmd === 'whoami') { const t = tagOf(AC.profile); return sys(`${AC.profile.name}${AC.guest ? ' (guest demo, nothing is saved)' : ''}${t ? ' [' + t.tag + ']' : ''}${O.mode === 'local' ? ' (local test mode)' : ''}`); }
     }
+    // /deactivate on its own (or with your own name) switches off your own account
+    if (cmd === 'deactivate' && (!parts[0] || parts[0].toLowerCase() === 'me' || (AC.profile && parts[0].toLowerCase() === String(AC.profile.name).toLowerCase()))) return AC.deactivateSelf();
     const C = CMDS[cmd]; if (!C) return sys(`Unknown command /${cmd}. Type /help.`);
     const pick = { pids: [], names: [] };
     if (C.target === 'players') {
@@ -242,9 +266,15 @@
       } catch (e) { sys('The online service refused that (' + (e.code || e.message) + ').'); }
       return;
     }
-    if (u.uid === AC.makerUid && cmd !== 'unmute' && cmd !== 'unban') return sys('The Maker cannot be punished.');
-    if (u.admin && !AC.maker && ['ban', 'tempban', 'mute'].includes(cmd)) return sys('Only the Maker can punish an admin.');
+    if (u.uid === AC.makerUid && !['unmute', 'unban', 'reactivate'].includes(cmd)) return sys('The Maker cannot be punished.');
+    if (u.admin && !AC.maker && ['ban', 'tempban', 'mute', 'deactivate', 'reactivate'].includes(cmd)) return sys('Only the Maker can punish an admin.');
     try {
+      if (cmd === 'deactivate') {
+        if (u.uid === O.uid) return AC.deactivateSelf();
+        if (u.deactivated) return sys(`${u.name} is already deactivated.`);
+        await O.deactivate(u.uid, AC.profile.name); sys(`${u.name}'s account is deactivated.`); bootOnline(u, 'deactivated');
+      }
+      if (cmd === 'reactivate') { if (!u.deactivated) return sys(`${u.name} is not deactivated.`); await O.reactivate(u.uid); sys(`${u.name}'s account is active again.`); }
       if (cmd === 'mute') { await O.mute(u.uid, A.m); sys(`${u.name} is muted for ${fmtMin(A.m)}.`); }
       if (cmd === 'unmute') { await O.mute(u.uid, 0); sys(`${u.name} can speak again.`); }
       if (cmd === 'tempban') { await O.ban(u.uid, A.m, A.reason || '', AC.profile.name); sys(`${u.name} is banned for ${fmtMin(A.m)}.`); bootOnline(u, 'ban'); }
@@ -256,8 +286,16 @@
   function bootOnline(u, why) {
     const p = [...(G() ? G().players.values() : [])].find(p => p.name.toLowerCase() === u.nameLower);
     const me = api() && api().me();
-    if (p && me && p.id !== Net.pid) G().event({ t: 'adm', op: 'kick', by: me.name, byPid: Net.pid, targets: [p.id], a: { reason: why === 'ban' ? 'banned' : '' }, pos: [0, 0, 0] });
+    if (p && me && p.id !== Net.pid) G().event({ t: 'adm', op: 'kick', by: me.name, byPid: Net.pid, targets: [p.id], a: { reason: why === 'ban' ? 'banned' : why === 'deactivated' ? 'deactivated' : '' }, pos: [0, 0, 0] });
   }
+  // switch off your own account (an admin can reactivate it; the Maker's account can't be switched off)
+  AC.deactivateSelf = async function () {
+    if (AC.guest || !AC.profile) return sys('Guests have no account to deactivate.');
+    if (AC.maker) return sys('The Maker\'s account cannot be deactivated. Move it to another device instead (Account).');
+    if (!confirm(`Deactivate your account "${AC.profile.name}"?\n\nYou will be signed out of the game. Your name, satchel and rank are kept, but you can't play again until an admin reactivates you.`)) return;
+    try { await O.deactivate(O.uid, 'self'); }
+    catch (e) { sys('The online service refused that (' + (e.code || e.message) + ').'); }
+  };
 
   // applied on every machine (the host already verified the sender)
   AC.apply = function (e) {
@@ -414,9 +452,19 @@
       case 'clearchat': { const c = $('chatLog'); if (c) c.innerHTML = ''; break; }
       case 'killplayers': if (me && e.byPid !== Net.pid) { me.god = false; a.receiveDamage(1e9, at, 'admin'); } break;
       case 'kick':
-        if (mine) AC.kicked(A.reason === 'banned' ? 'You have been banished by ' + e.by + '.' : `${e.by} removed you from the journey.${A.reason ? ' Reason: ' + A.reason : ''}`);
+        if (mine) AC.kicked(A.reason === 'banned' ? 'You have been banished by ' + e.by + '.' : A.reason === 'deactivated' ? `${e.by} deactivated your account.` : `${e.by} removed you from the journey.${A.reason ? ' Reason: ' + A.reason : ''}`);
         else if (Net.mode === 'host') setTimeout(() => Net.conns.forEach(v => { if (targets.includes(v.pid)) try { v.conn.close(); } catch (x) { } }), 600);
         break;
+      default: {
+        const C = CMDS[e.op] || {};
+        if (C.gun) {                                     // one of the admin weapon commands
+          if (mine && me) {
+            const I = HC.Items, n = lim(A.n, 1, 10, 1); let got = 0;
+            for (let i = 0; i < n; i++) { const it = I.make(C.gun, 0, 1); if (!it) break; if (I.add(it, true)) got++; else if (AC.isAdmin()) { I.dropAt(it, me.pos.clone(), 0); got++; } }
+            a.message(got ? `${e.by} gave you the ${C.label}${got > 1 ? ' x' + got : ''}.` : `${e.by} tried to give you the ${C.label}, but only admins can hold it.`);
+          }
+        } else if (HC.Extras) HC.Extras.adm(e, { mine, host, me, args: A });
+      }
     }
     if (e.op !== 'announce' && e.byPid === Net.pid) consoleLog(`${(CMDS[e.op] || {}).label || e.op}: done${targets.length ? ' (' + targets.map(id => (G().players.get(id) || {}).name).filter(Boolean).join(', ') + ')' : ''}.`);
   };
@@ -475,7 +523,7 @@
     if (m.t === 'denied') { AC.kicked(m.reason); return; }
     if (Net.mode === 'host' && m.t === 'hello') {
       const u = m.uid ? await O.getUser(String(m.uid)).catch(() => null) : null;
-      const why = !u ? 'Your account has no access to this world.' : O.isBanned(u) ? 'You are banished' + (u.banUntil < O.PERM ? ' for ' + fmtLeft(u.banUntil) : '') + '.' : !u.name ? 'Pick a name first.' : null;
+      const why = !u ? 'Your account has no access to this world.' : O.isDeactivated(u) ? 'Your account is deactivated.' : O.isBanned(u) ? 'You are banished' + (u.banUntil < O.PERM ? ' for ' + fmtLeft(u.banUntil) : '') + '.' : !u.name ? 'Pick a name first.' : null;
       if (why) { Net.sendTo(from, { t: 'denied', reason: why }); setTimeout(() => Net.conns.forEach(v => { if (v.pid === from) try { v.conn.close(); } catch (x) { } }), 500); return; }
       AC.peers.set(from, { uid: u.uid });
       m.name = u.name;                         // the account name is authoritative, not whatever the client typed
@@ -529,7 +577,7 @@
     $('acctWho').textContent = p ? `${p.name || 'No name yet'}${tagOf(p) ? ' - ' + tagOf(p).tag : ''}${O.mode === 'local' ? ' (local test mode)' : ''}` : '';
     const live = xfer && xfer.expires > Date.now();
     $('acctCode').value = live ? O.fmtCode(xfer.code) : '';
-    show('acctCopy', live); show('acctCancel', live);
+    show('acctCopy', live); show('acctCancel', live); show('acctDeactivate', !!p && !AC.maker);
     $('acctMake').textContent = live ? 'Make a different code' : 'Make a transfer code';
     clearInterval(xferT);
     if (live) {
@@ -543,6 +591,7 @@
   }
   $('btnAccount').onclick = () => { renderAccount(); $('acctMsg').textContent = ''; show('account'); };
   $('acctClose').onclick = () => { clearInterval(xferT); show('account', false); };
+  $('acctDeactivate').onclick = () => AC.deactivateSelf();
   $('acctCopy').onclick = async () => { try { await navigator.clipboard.writeText(O.fmtCode(xfer.code)); $('acctMsg').textContent = 'Copied.'; } catch (e) { $('acctMsg').textContent = 'Copy it by hand.'; } };
   $('acctMake').onclick = async () => {
     $('acctMsg').textContent = 'Making your code...';
@@ -559,6 +608,7 @@
   function gateErr(t) { $('gateErr').textContent = t || ''; }
 
   function route(p) {
+    if (AC.guest) return;                      // guest demo: there is no account to watch
     const had = AC.profile;
     AC.profile = p;
     // this account was just moved to another device with a transfer code: this device is signed out
@@ -581,6 +631,15 @@
       clearTimeout(AC.banT); if (p.banUntil < O.PERM) AC.banT = setTimeout(() => route(AC.profile), Math.min(2 ** 31 - 1, p.banUntil - Date.now() + 1000));
       return gateShow();
     }
+    if (O.isDeactivated(p)) {
+      AC.passed = false; show('account', false);
+      $('gateTitle').textContent = 'DEACTIVATED';
+      $('banText').textContent = (p.deactivatedBy === 'self' ? 'You deactivated this account.' : `This account was deactivated${p.deactivatedBy ? ' by ' + p.deactivatedBy : ''}.`) +
+        ' Your name, satchel and rank are kept. Ask an admin to reactivate it.';
+      stepTo('gateBan');
+      if (G() && G().started) return AC.kicked($('banText').textContent);
+      return gateShow();
+    }
     if (!p.name) { AC.passed = false; $('gateTitle').textContent = 'THE HOLLOW CROWN'; stepTo('gateName'); $('gateLead').textContent = AC.maker ? 'You are the Maker of this world. Choose the name you will be known by.' : 'The gate opens. What are you called, traveler?'; setTimeout(() => $('inUser').focus(), 50); return gateShow(); }
     // through the gate
     $('inName').value = p.name; $('inName').readOnly = true;
@@ -591,6 +650,7 @@
 
   function renderBadges() {
     const p = AC.profile, t = tagOf(p);
+    if (AC.guest) { $('whoBadge').innerHTML = `Guest demo as <b>${esc(p.name)}</b> - ${Math.ceil(AC.demoLeft / 60)} of today's 15 min left, solo only, nothing is saved. <a href="#" id="lnkGuestOut">Enter an access code</a>`; $('lnkGuestOut').onclick = e => { e.preventDefault(); location.reload(); }; show('btnMaker', false); show('btnMaker2', false); return; }
     $('whoBadge').innerHTML = p && p.name ? `Signed in as <b>${esc(p.name)}</b>${t ? ` <span class="rtag" style="color:${esc(t.color)}">${esc(t.tag)}</span>` : ''}` : '';
     ['btnMaker', 'btnMaker2'].forEach(id => { show(id, AC.canPanel()); $(id).textContent = AC.isAdmin() ? (id === 'btnMaker' ? 'Maker Panel' : 'Maker Panel [F8]') : (id === 'btnMaker' ? 'Commands' : 'Commands [F8]'); });
   }
@@ -618,6 +678,43 @@
   };
   $('inUser').onkeydown = e => { if (e.key === 'Enter') $('btnUser').click(); };
   $('btnKickOk').onclick = () => location.reload();
+
+  // ================================================================ guest demo (no code, no name, no account)
+  // Solo only, nothing is saved (satchel, trades, presence), no commands. The clock only runs while you are in the
+  // world; when it runs out the journey ends and the gate asks for an access code.
+  // 15 minutes per day on this browser (counted only while in the world). Kept in localStorage: clearing site data
+  // resets it - fine for a demo, it's not a security boundary.
+  const DEMO_SEC = 15 * 60, DKEY = 'hc_demo_day';
+  const today = () => new Date().toDateString();
+  const demoUsed = () => { try { const d = JSON.parse(localStorage.getItem(DKEY) || 'null'); return d && d.day === today() ? +d.used || 0 : 0; } catch (e) { return 0; } };
+  const saveDemo = used => { try { localStorage.setItem(DKEY, JSON.stringify({ day: today(), used })); } catch (e) { } };
+  AC.demoLeft = DEMO_SEC - demoUsed();
+  $('btnGuest').onclick = () => {
+    gateErr('');
+    AC.demoLeft = DEMO_SEC - demoUsed();
+    if (AC.demoLeft <= 0) return gateErr('Today\'s 15-minute demo is used up on this device. Come back tomorrow, or enter an access code.');
+    AC.guest = true; AC.maker = false;
+    AC.profile = { uid: 'guest', name: 'Guest' + Math.floor(1000 + Math.random() * 9000), guest: true, admin: false, role: '', banUntil: 0, mutedUntil: 0 };
+    ['btnPublic', 'btnHost', 'btnJoin', 'inCode', 'btnTrade', 'btnAccount', 'btnTrade2', 'invTrade'].forEach(id => show(id, false));
+    $('inName').value = AC.profile.name; $('inName').readOnly = true;
+    if (HC.Items && !HC.Items.loaded) HC.Items.load();
+    renderBadges();
+    AC.passed = true; show('gate', false); show('title');
+    clearInterval(AC.demoT);
+    AC.demoT = setInterval(() => {
+      const g = G(), on = g && g.started && !g.ended && !document.hidden;
+      if (on) { AC.demoLeft--; saveDemo(DEMO_SEC - AC.demoLeft); }
+      const t = $('demoTimer'); show('demoTimer', !!on);
+      t.textContent = `Demo ${Math.floor(AC.demoLeft / 60)}:${String(Math.max(0, AC.demoLeft) % 60).padStart(2, '0')}`;
+      t.classList.toggle('low', AC.demoLeft <= 30);
+      if (AC.demoLeft === 60 && on && api()) api().message('One minute of the demo left.');
+      if (AC.demoLeft <= 0) {
+        clearInterval(AC.demoT); show('demoTimer', false);
+        AC.kicked('That was today\'s demo (15 minutes a day). Get an access code from the Maker to keep playing - your journey, satchel and name will be saved.');
+        $('gateTitle').textContent = 'THE DEMO ENDS'; $('btnKickOk').textContent = 'Enter an access code';
+      }
+    }, 1000);
+  };
 
   AC.boot = async function () {
     gateShow(); stepTo('gateWait');
@@ -666,8 +763,8 @@
       const online = new Set([...(G() ? G().players.values() : [])].map(p => p.name.toLowerCase()));
       body.innerHTML = `<input id="mkFind" placeholder="Search players..." value="${esc(AC.find || '')}">
         <table class="mk"><tr><th>Player</th><th>Rank / role</th><th>Status</th><th>Actions</th></tr>${users.filter(u => !AC.find || String(u.name).toLowerCase().includes(AC.find.toLowerCase())).map(u => {
-        const isMaker = u.uid === AC.makerUid, me = u.uid === O.uid, banned = O.isBanned(u), muted = (u.mutedUntil || 0) > Date.now();
-        const status = [online.has(String(u.nameLower)) ? '<span class="on">online</span>' : '', banned ? `<span class="bad">banned ${u.banUntil >= O.PERM ? 'forever' : fmtLeft(u.banUntil)}</span>` : '', muted ? `<span class="warn">muted ${fmtLeft(u.mutedUntil)}</span>` : ''].filter(Boolean).join(' ') || '<span class="small">-</span>';
+        const isMaker = u.uid === AC.makerUid, me = u.uid === O.uid, banned = O.isBanned(u), muted = (u.mutedUntil || 0) > Date.now(), off = O.isDeactivated(u);
+        const status = [online.has(String(u.nameLower)) ? '<span class="on">online</span>' : '', off ? `<span class="bad">deactivated${u.deactivatedBy ? ' (' + (u.deactivatedBy === 'self' ? 'by themself' : 'by ' + esc(u.deactivatedBy)) + ')' : ''}</span>` : '', banned ? `<span class="bad">banned ${u.banUntil >= O.PERM ? 'forever' : fmtLeft(u.banUntil)}</span>` : '', muted ? `<span class="warn">muted ${fmtLeft(u.mutedUntil)}</span>` : ''].filter(Boolean).join(' ') || '<span class="small">-</span>';
         const rank = isMaker ? '<b class="maker">Maker</b>' : `${AC.maker ? `<label class="chk"><input type="checkbox" data-admin="${esc(u.uid)}" ${u.admin ? 'checked' : ''}> Admin</label>` : (u.admin ? '<b>Admin</b>' : '')}
             <select data-role="${esc(u.uid)}">${roleOptions(u.role)}</select>`;
         const canPunish = !isMaker && !me && (AC.maker || !u.admin);
@@ -675,6 +772,7 @@
             <button data-act="tempban" data-u="${esc(u.uid)}">Temp ban</button><button data-act="ban" data-u="${esc(u.uid)}">Ban</button>
             ${banned ? `<button data-act="unban" data-u="${esc(u.uid)}">Unban</button>` : ''}
             <button data-act="${muted ? 'unmute' : 'mute'}" data-u="${esc(u.uid)}">${muted ? 'Unmute' : 'Mute'}</button>
+            <button data-act="${off ? 'reactivate' : 'deactivate'}" data-u="${esc(u.uid)}" title="${off ? 'Let them play again' : 'Keep the account but stop it playing'}">${off ? 'Reactivate' : 'Deactivate'}</button>
             <button data-act="revoke" data-u="${esc(u.uid)}" title="Delete the account; they need a new code">Revoke</button>`;
         return `<tr><td>${esc(u.name || '(no name yet)')}${me ? ' <span class="small">(you)</span>' : ''}</td><td>${rank}</td><td>${status}</td><td>${acts}</td></tr>`;
       }).join('')}</table>`;
@@ -688,6 +786,8 @@
         if (act === 'unban') await O.unban(uid);
         if (act === 'mute') await O.mute(uid, mins);
         if (act === 'unmute') await O.mute(uid, 0);
+        if (act === 'deactivate' && confirm(`Deactivate ${u.name}'s account? It is kept, but they can't play until it is reactivated.`)) { await O.deactivate(uid, AC.profile.name); bootOnline(u, 'deactivated'); alertMsg(`${u.name} is deactivated.`); }
+        if (act === 'reactivate') { await O.reactivate(uid); alertMsg(`${u.name} is active again.`); }
         if (act === 'revoke' && confirm(`Revoke ${u.name}'s access? They will need a new code (their name stays reserved).`)) { await O.revoke(uid); bootOnline(u, 'ban'); }
       }));
     }

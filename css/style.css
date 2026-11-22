@@ -159,6 +159,11 @@ body.unlocked #clickHint { display: block; }
 #gate .sub { font-style: italic; color: var(--dim); font-size: 18px; }
 #gate input { min-width: 220px; text-align: center; letter-spacing: 0.08em; }
 .err { color: #d0605a; min-height: 1.2em; margin: 4px 0; }
+#gate .guest { margin-top: 14px; padding-top: 10px; border-top: 1px solid rgba(216, 176, 112, 0.18); }
+#demoTimer { position: absolute; right: 16px; top: 14px; font-family: 'Cinzel', serif; font-size: 14px; color: #d8b070; text-shadow: 0 1px 3px #000;
+  background: rgba(0, 0, 0, 0.45); padding: 3px 10px; border-radius: 4px; pointer-events: none; }
+#demoTimer.low { color: #e06a5a; }
+#acctDeactivate { margin-top: 10px; color: #d0605a; border-color: rgba(208, 96, 90, 0.5); }
 button.maker { border-color: #7a5a2a; color: var(--gold); }
 .rtag { font-family: 'Cinzel', serif; font-style: normal; font-size: 12px; letter-spacing: 0.08em; }
 #whoBadge b { color: var(--ink); }
