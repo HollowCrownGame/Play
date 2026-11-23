@@ -159,7 +159,8 @@
   });
   const FREE = { help: 'List the commands you can use', players: 'Who is in this journey', whoami: 'Your account and role',
     stuck: 'Stuck in a wall or a hole? Back to the last ember you rested at', coords: 'Where you are', afk: 'Toggle: tell everyone you are away',
-    roll: 'Roll dice for everyone to see (/roll 20)', time: 'Your real clock and the time of day in Veyr' };
+    roll: 'Roll dice for everyone to see (/roll 20)', time: 'Your real clock and the time of day in Veyr',
+    checkpoint: 'Plant a banner here: you come back to it when you fall (and when you load the game)' };
 
   AC.isAdmin = () => !!AC.profile && !AC.guest && (AC.maker || AC.profile.admin) && !O.isOff(AC.profile);
   AC.role = p => (p && p.role && AC.roles[p.role]) || null;
@@ -202,7 +203,7 @@
     const parts = line.trim().split(/\s+/), cmd = (parts.shift() || '').toLowerCase();
     if (!cmd) return;
     if (FREE[cmd]) {
-      if (cmd === 'help') { const mine = Object.keys(CMDS).filter(c => AC.can(c)); sys('Commands: /help /players /whoami /stuck /coords /afk /roll /time' + (AC.guest ? '' : ' /deactivate (your own account)') + (mine.length ? ' ' + mine.map(c => '/' + c).join(' ') : '') + (mine.length ? '  (easier: open the Command menu with F8)' : '')); return; }
+      if (cmd === 'help') { const mine = Object.keys(CMDS).filter(c => AC.can(c)); sys('Commands: /help /players /whoami /stuck /checkpoint /coords /afk /roll /time' + (AC.guest ? '' : ' /deactivate (your own account)') + (mine.length ? ' ' + mine.map(c => '/' + c).join(' ') : '') + (mine.length ? '  (easier: open the Command menu with F8)' : '')); return; }
       if (cmd === 'stuck') {
         const m = api().me(); if (!m || !G().started) return sys('Start a journey first.');
         if (m.downed || G().activeBoss) return sys('Not while fallen or in a boss fight.');
@@ -210,6 +211,7 @@
         AC.stuckT = Date.now() + 30000;
         api().travel((m.spawn || HC.World.START).clone(), m.yaw); return sys('Pulled back to the last ember you rested at.');
       }
+      if (cmd === 'checkpoint') { if (AC.guest) return sys('Guests have nothing saved, so no checkpoints.'); const err = HC.Progress ? HC.Progress.manualCheckpoint() : 'Not available.'; if (err) sys(err); return; }
       if (cmd === 'coords') { const m = api().me(); return sys(m ? `You are in ${HC.World.areaName(m.zone) || m.zone} at ${m.pos.x.toFixed(0)}, ${m.pos.y.toFixed(0)}, ${m.pos.z.toFixed(0)}.` : 'Not in the world.'); }
       if (cmd === 'afk') { AC.afk = !AC.afk; const m = api().me(); if (m) G().event({ t: 'chat', from: m.name, text: AC.afk ? '(is away)' : '(is back)', tag: 'AFK', color: '#8a8273' }); return; }
       if (cmd === 'roll') { const n = Math.max(2, Math.min(1000, parseInt(parts[0]) || 6)), m = api().me(); if (m) G().event({ t: 'chat', from: m.name, text: `rolled a d${n}: ${1 + Math.floor(Math.random() * n)}`, tag: 'Dice', color: '#c9a35a' }); return; }

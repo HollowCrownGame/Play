@@ -12,7 +12,7 @@
   // Material names come from the Quaternius packs: MI_Ranger*, MI_Peasant*, MI_Regular_*, MI_Superhero_*, MI_Eyes, MI_Hair_*
   const LOOK = {
     player: { scale: 1.0, cloth: null },
-    hollow: { scale: 1.12 },
+    hollow: { scale: 0.92 },   // modelled on the full-size player skeleton (so the shared clips fit); a starved, smaller figure
     drowned: { scale: 1.0, hair: 0x101418 },
     knight: { scale: 1.05, skin: 0x9a8a80, cloth: 0x3a2222 },
     arbalist: { scale: 1.0, skin: 0x8a8580, cloth: 0x4a4a40 },
@@ -38,9 +38,32 @@
     }
   }
 
+  // how far a clip turns a character's body from straight ahead (radians, + = toward +X): measured on a spare rig of
+  // that model, 85% shoulders / 15% hips (the chest and head are what read as "facing"; the hips often twist the
+  // other way and would cancel it out). Cached per model + clip.
+  const yawCache = new Map(), probeRigs = new Map();
+  function clipYaw(asset, clip) {
+    const key = asset + '|' + clip; if (yawCache.has(key)) return yawCache.get(key);
+    let yaw = 0;
+    try {
+      let r = probeRigs.get(asset); if (!r) { r = new Rig(asset); probeRigs.set(asset, r); }
+      r.mixer.stopAllAction(); r.cur = null;
+      const a = r.action(clip);
+      if (a) {
+        a.reset().play(); a.time = Math.min(0.3, a.getClip().duration * 0.3); r.mixer.update(0); r.root.updateMatrixWorld(true);
+        const w = n => r.b[n] ? r.b[n].getWorldPosition(new V3()) : null;
+        const fwdYaw = (l, rr) => { if (!l || !rr) return 0; const f = new V3().crossVectors(l.sub(rr), new V3(0, 1, 0)); return f.lengthSq() < 1e-8 ? 0 : Math.atan2(f.x, f.z); };
+        yaw = 0.85 * fwdYaw(w('upperarm_l'), w('upperarm_r')) + 0.15 * fwdYaw(w('thigh_l'), w('thigh_r'));
+        a.stop();
+      }
+    } catch (e) { yaw = 0; }
+    yawCache.set(key, yaw); return yaw;
+  }
   HC.GRIP_TWIST = -1.9;   // measured against Sword_Idle / Sword_Attack: low guard at rest, horizontal slash forward
   // ------------------------------------------------------------ the rig
-  const _q = new Q(), _q2 = new Q(), _e = new THREE.Euler(), _m = new THREE.Matrix4(), _v = new V3(), _s = new V3();
+  const _q = new Q(), _q2 = new Q(), _e = new THREE.Euler(), _m = new THREE.Matrix4(), _v = new V3(), _s = new V3(), _hUp = new V3(), _ax = new V3();
+  // clips that bend monsters toward the ground (see Rig.standUp): how much of the extra lean to take out
+  const HUNCH = { Zombie_Idle_Loop: 1, Zombie_Walk_Fwd_Loop: 0.7 }, HUNCH_MAX = 14 * Math.PI / 180;
   // "Clip|upper" / "Clip|lower": the clip with only its torso+arms+head tracks, or only its pelvis+legs tracks.
   // Lets the legs walk while the arms block / drink, instead of the whole body sliding in a standing pose.
   const LOWER_BONE = /^(root|pelvis|thigh_|calf_|foot_|ball_)/i;
@@ -269,7 +292,52 @@
       }
       return spec.clip ? this.withPose(spec.clip, spec.t || 0, run) : run();
     }
-    update(dt) { this.mixer.update(this.frozen ? 0 : dt); }
+    update(dt) { this.mixer.update(this.frozen ? 0 : dt); if (this.yawFix) { this.standUp(); this.faceForward(dt); } }
+    // monsters: the zombie idle / shamble clips fold the whole torso 40 degrees (on the Hollow's short skeleton up to 75)
+    // toward the ground, so they stare at their feet instead of at you. Turn the spine back up (spread over its three
+    // bones, so it still reads as a hunch) until the lean is at most HUNCH_MAX, blended by how strongly those clips play.
+    standUp() {
+      let w = 0;
+      for (const name in this.actions) {
+        const a = this.actions[name]; if (!a.isRunning()) continue;
+        const k = HUNCH[name.split('|')[0]]; if (k) w += k * a.getEffectiveWeight();
+      }
+      const b = this.b, sp = [b.spine_01, b.spine_02, b.spine_03];
+      if (w < 0.01 || !b.pelvis || !b.neck_01 || sp.some(s => !s)) return;
+      this.model.updateMatrixWorld(true);
+      const up = _hUp.set(0, 1, 0).applyQuaternion(this.model.getWorldQuaternion(_q2));
+      // the lean is measured along the spine itself (lower back to neck); the hips keep their pose, so the legs and
+      // feet stay planted. Three passes: each bone turns about its own joint, so one pass undershoots.
+      let target = null;
+      for (let pass = 0; pass < 3; pass++) {
+        const d = b.neck_01.getWorldPosition(_s).sub(b.spine_01.getWorldPosition(_v)).normalize();
+        const tilt = Math.acos(Math.max(-1, Math.min(1, d.dot(up))));
+        if (target === null) target = tilt - Math.max(0, tilt - HUNCH_MAX) * Math.min(1, w);   // half-blended clip: half the fix
+        const extra = tilt - target;
+        if (extra < 0.01) break;
+        const axis = _ax.crossVectors(d, up); if (axis.lengthSq() < 1e-8) break; axis.normalize();
+        for (const bone of sp) {
+          _q.setFromAxisAngle(axis, extra / sp.length);
+          const pq = bone.parent.getWorldQuaternion(new Q()), wq = bone.getWorldQuaternion(new Q());
+          bone.quaternion.copy(pq.invert().multiply(_q.multiply(wq)));
+          bone.updateMatrixWorld(true);
+        }
+      }
+    }
+    // monsters: many idle clips turn the whole body 15-60 degrees to one side (a fighter's side-on stance - and the
+    // wraith's floating clip is turned even while it moves), so they stand there sideways to whatever they face.
+    // Measure how far each playing clip turns the body (once per clip, cached) and turn the model back by that much,
+    // blended by how strongly each clip is playing.
+    faceForward(dt) {
+      let off = 0, wsum = 0;
+      for (const name in this.actions) {
+        const a = this.actions[name]; if (!a.isRunning()) continue;
+        const w = a.getEffectiveWeight(); if (w < 0.01) continue;
+        off += w * clipYaw(this.asset, name.split('|')[0]); wsum += w;
+      }
+      const want = wsum > 0 ? -off / Math.max(1, wsum) : 0;
+      this.spin.rotation.y += (want - this.spin.rotation.y) * Math.min(1, dt * 8);
+    }
     // true on the frame a foot touches down in the current pose (null when the skeleton has no feet).
     // Tracks each foot's height above the root with a slowly-rising floor, so it adapts to any clip.
     footPlant() {
@@ -742,7 +810,9 @@
               };
               m.customProgramCacheKey = () => 'hcDye'; m.needsUpdate = true;
             }
-            if (L.outfit) { m.color.setRGB(0.92, 0.92, 0.92); m.userData.dye.value.setHex(pick(X.outfit, L.outfit)); m.userData.dyeAmt.value = 1; }
+            // with textures off (flat) there is no cloth texture for the dye to find: colour the whole outfit instead
+            if (L.outfit && !m.map) { m.color.setHex(pick(X.outfit, L.outfit)).multiplyScalar(1.15); m.userData.dyeAmt.value = 0; }
+            else if (L.outfit) { m.color.setRGB(0.92, 0.92, 0.92); m.userData.dye.value.setHex(pick(X.outfit, L.outfit)); m.userData.dyeAmt.value = 1; }
             else { m.color.copy(base); m.userData.dyeAmt.value = 0; }
           }
           else if (/Superhero|Regular/.test(m.name)) m.color.copy(base).multiply(new THREE.Color(pick(X.skin, L.skin)));
@@ -1335,6 +1405,7 @@
       this.id = id; this.type = type; this.boss = BOSSES[type] || null;
       this.cfg = this.boss || TYPES[type];
       this.rig = new Rig(this.cfg.asset);
+      this.rig.yawFix = true;                                                    // face where they face, even in a side-on idle
       this.root = this.rig.root;
       this.set = SETS[type] || SETS.knight;
       if (this.cfg.weapon) this.rig.attach(this.cfg.weapon, 'hand_r', type === 'arbalist' ? { mode: 'forward', offset: new V3(0, 0.05, 0.25) } : { mode: 'grip', scale: this.cfg.wscale || 1 });

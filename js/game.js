@@ -82,6 +82,8 @@
     camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.1, 1500);
     hemi = new THREE.HemisphereLight(0x59617a, 0x1a1612, 0.5); scene.add(hemi);
     moon = new THREE.DirectionalLight(0x9aa4c0, 0.45); moon.position.set(30, 60, -80); scene.add(moon);
+    // cinematic: a cold rim light from the far side of the moon, so figures separate from the dark as silhouettes
+    G.rim = new THREE.DirectionalLight(0x7088b8, 0); G.rim.position.set(-40, 25, 80); scene.add(G.rim);
     scene.add(new THREE.AmbientLight(0x202024, 0.25));
     for (let i = 0; i < (SV().lights !== undefined ? +SV().lights : 6); i++) { const l = new THREE.PointLight(0xffa050, 0, 10, 2); scene.add(l); lightPool.push(l); }
     camera.fov = SV().fov;
@@ -93,15 +95,24 @@
       composer.addPass(new THREE.RenderPass(scene, camera));
       composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.75, 0.55, 0.85));
       finalPass = new THREE.ShaderPass({
-        uniforms: { tDiffuse: { value: null }, time: { value: 0 }, dmg: { value: 0 }, exposure: { value: 1.15 }, desat: { value: 0.22 }, grain: { value: SV().grain ? 1 : 0 } },
+        uniforms: { tDiffuse: { value: null }, time: { value: 0 }, dmg: { value: 0 }, exposure: { value: 1.15 }, desat: { value: 0.22 }, grain: { value: SV().grain ? 1 : 0 }, cine: { value: SV().cinematic !== false ? 1 : 0 } },
         vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-        fragmentShader: `uniform sampler2D tDiffuse; uniform float time, dmg, exposure, desat, grain; varying vec2 vUv;
+        fragmentShader: `uniform sampler2D tDiffuse; uniform float time, dmg, exposure, desat, grain, cine; varying vec2 vUv;
           vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0); }
           float rnd(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)) + time) * 43758.5453); }
           void main(){
-            vec3 c = aces(texture2D(tDiffuse, vUv).rgb * exposure);
+            // cinematic: a touch of lens fringing toward the frame edges (red and blue split apart radially)
+            vec2 dc = vUv - 0.5; vec2 ca = dc * dot(dc, dc) * 0.012 * cine;
+            vec3 src = vec3(texture2D(tDiffuse, vUv + ca).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv - ca).b);
+            vec3 c = aces(src * exposure);
             float l = dot(c, vec3(0.299,0.587,0.114)); c = mix(c, vec3(l) * vec3(1.02,1.0,0.96), desat);
             c = pow(c, vec3(1.0/2.2));
+            // film grade: cool teal shadows, warm highlights, a gentle S-curve for contrast, lifted black floor
+            float lg = dot(c, vec3(0.299,0.587,0.114));
+            vec3 graded = c * mix(vec3(0.9, 1.0, 1.07), vec3(1.07, 1.0, 0.9), smoothstep(0.08, 0.7, lg));
+            graded = mix(graded, graded * graded * (3.0 - 2.0 * graded), 0.35);
+            graded = graded * 0.97 + 0.018;
+            c = mix(c, clamp(graded, 0.0, 1.0), cine);
             vec2 d = vUv - 0.5; float v = smoothstep(0.85, 0.25, length(d * vec2(1.1, 1.0)));
             c *= mix(mix(0.75, 0.35, grain), 1.0, v); c = mix(c, vec3(0.45,0.0,0.0), dmg * (1.0 - v) * 0.9);
             c += (rnd(vUv * 731.0) - 0.5) * 0.045 * grain;
@@ -111,6 +122,12 @@
       composer.addPass(finalPass);
       renderer.toneMapping = THREE.NoToneMapping; renderer.outputEncoding = THREE.LinearEncoding;
     }
+    // cinematic frame (plain DOM, costs nothing on the GPU): letterbox bars that slide in for big moments, and a soft
+    // lens vignette for devices without the post-processing pass (that pass draws its own)
+    const cineEl = (id, css) => { let e = document.getElementById(id); if (!e) { e = document.createElement('div'); e.id = id; $('game').appendChild(e); } e.style.cssText = css; return e; };
+    const bar = 'position:fixed;left:0;right:0;height:0;background:#000;pointer-events:none;transition:height .7s cubic-bezier(.4,0,.2,1);z-index:1;';
+    G.lbTop = cineEl('cineBarTop', bar + 'top:0;'); G.lbBot = cineEl('cineBarBot', bar + 'bottom:0;');
+    G.vigEl = cineEl('cineVig', 'position:fixed;inset:0;pointer-events:none;z-index:1;background:radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(0,0,0,.28) 80%, rgba(0,0,0,.6) 100%);display:none;');
     addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); if (composer) composer.setSize(innerWidth, innerHeight); });
   }
 
@@ -132,7 +149,8 @@
     const v = SV();
     opt.sens = v.sens;
     if (camera) { camera.fov = v.fov + (me && me.fp ? 10 : 0); camera.updateProjectionMatrix(); }
-    if (finalPass) finalPass.uniforms.grain.value = v.grain ? 1 : 0;
+    if (finalPass) { finalPass.uniforms.grain.value = v.grain ? 1 : 0; finalPass.uniforms.cine.value = v.cinematic !== false ? 1 : 0; }
+    if (G.vigEl) G.vigEl.style.display = v.cinematic !== false && !composer ? 'block' : 'none';
     W.viewMul = v.viewDist;
     if (G.started && Net.mode === 'host' && !!v.pvp !== !!G.pvp) { G.pvp = !!v.pvp; message(G.pvp ? 'PvP is ON in your world.' : 'PvP is off in your world.'); if (G.isPublic) listPublic(); }
     if (W.ash) W.ash.visible = v.particles !== false;
@@ -183,7 +201,13 @@
   }
   function listPublic() {
     if (!G.isPublic || Net.mode !== 'host' || !OL()) return;
-    OL().listLobby(G.worldCode, { hostName: opt.name, players: Math.max(1, G.players.size), max: Net.maxPlayers || 6, pvp: !!G.pvp }).catch(e => console.warn('listing', e));
+    OL().listLobby(G.worldCode, { hostName: opt.name, players: Math.max(1, G.players.size), max: Net.maxPlayers || 6, pvp: !!G.pvp })
+      .then(() => { G.listFailed = false; })
+      .catch(e => {
+        // say so (once): a world that can't be listed is invisible to everyone pressing Public World
+        console.warn('listing', e);
+        if (!G.listFailed) { G.listFailed = true; message(`Your world could not be listed publicly (${e.code || e.message}), so nobody can find it with Public World. ${e.code === 'permission-denied' ? 'The Maker needs to publish the latest firestore.rules (SETUP.md).' : 'Check your connection.'} Friends can still join with the code ${G.worldCode}.`); }
+      });
     clearTimeout(G.listT); G.listT = setTimeout(listPublic, 15000);
   }
   // where you are, for admins running commands from other worlds
@@ -312,7 +336,8 @@
     // the secret boss: the pale far-off figure, woken by an arrow (see G.appShot / 'onlookerWake')
     G.bossE.onlooker = add('onlooker', new V3(-320, W.heightAt(-320, -320), -320), { yaw: 0 });
     G.bossE.onlooker.root.scale.setScalar(G.bossE.onlooker.cfg.scale || 1);
-    G.bossE.onlooker.rig.mats.forEach(m => { if (m.color) m.color.lerp(new THREE.Color(0xe8e2d6), 0.75); if (m.emissive) { m.emissive.setHex(0x2a2824); m.userData.baseEmissive = m.emissive.clone(); } });
+    // pale, but still textured: a light tint over its own texture (a flat glow on top used to wash the texture out)
+    G.bossE.onlooker.rig.mats.forEach(m => { if (m.color) m.color.lerp(new THREE.Color(0xd8d2c6), m.map ? 0.45 : 0.75); });
     G.summonN = 0;
   }
   G.onEnemyDeath = function (e) {
@@ -905,7 +930,7 @@
     if (!o.ranged && S.pierce && metal) dmg *= S.pierce;                         // war pick: through the armor
     if (!o.ranged && S.bleed) { dmg *= 1.1; HC.FX.spawn('blood', hp); }
     if (o.frost) { HC.FX.spawn('ring', e.pos.clone().setY(e.pos.y + 0.1), { color: 0x9ad8ff, r: 1.4, life: 0.5 }); if (Net.isHost()) e.slowT = 4; }
-    if (o.perk === 'unholy') { HC.FX.spawn('spark', hp); me.hp = Math.min(me.maxHp, me.hp + dmg * 0.04); }
+    if (o.perk === 'unholy') { HC.FX.spawn('spark', hp); me.hp = Math.min(me.maxHp, me.hp + dmg * 0.1); }
     HC.FX.spawn(e.type === 'sentinel' ? 'stone' : metal ? 'spark' : 'blood', hp);
     const pierce = o.proj === 'arrow' || o.proj === 'bolt';
     if (e.type !== 'watcher') A.play(e.type === 'sentinel' ? 'stone' : metal ? 'hit_armor' : pierce ? 'arrow_hit' : (S.punch && !o.ranged) ? 'hurt' : o.heavy ? 'hit_heavy' : 'hit', hp, o.ranged ? 0.8 : 0.9);
@@ -1581,7 +1606,7 @@
   function floatText(t) { const d = document.createElement('div'); d.className = 'float'; d.textContent = t; $('floats').appendChild(d); setTimeout(() => d.remove(), 1800); }
   function subtitle(t) { $('subtitle').textContent = t; clearTimeout(G.subT); G.subT = setTimeout(() => $('subtitle').textContent = '', 5000); }
   function chatLine(from, text, tag, color) { const d = document.createElement('div'); d.innerHTML = `${tag ? `<i class="rtag" style="color:${esc(color || '#c9a35a')}">[${esc(tag)}]</i> ` : ''}<b>${esc(from)}:</b> ${esc(text)}`; $('chatLog').appendChild(d); setTimeout(() => d.remove(), 12000); }
-  function areaBanner(text) { const el = $('areaTitle'); el.querySelector('h2').textContent = text; el.classList.add('hidden'); void el.offsetWidth; el.classList.remove('hidden'); clearTimeout(G.bannerT); G.bannerT = setTimeout(() => el.classList.add('hidden'), 5000); }
+  function areaBanner(text) { if (G.letterbox) G.letterbox(4.2); const el = $('areaTitle'); el.querySelector('h2').textContent = text; el.classList.add('hidden'); void el.offsetWidth; el.classList.remove('hidden'); clearTimeout(G.bannerT); G.bannerT = setTimeout(() => el.classList.add('hidden'), 5000); }
   let hudT = 0;
   function hud(dt) {
     $('hpFill').style.width = (me.hp / me.maxHp * 100) + '%';
@@ -1670,10 +1695,11 @@
     if (lit.length > 1) { lit.slice(Math.max(1, Math.floor(lit.length / 2))).forEach(l => { l.visible = false; l.intensity = 0; }); lightPool = lightPool.filter(l => l.visible); v.lights = lightPool.length; v.preset = 'custom'; return said('used fewer lights'); }
     // 7. a steady 30 fps instead of an uneven one
     if (!(+v.fpsCap) || +v.fpsCap > 30) { v.fpsCap = 30; v.preset = 'custom'; return said('limited the frame rate to 30'); }
-    // 8. the heaviest switches need a restart: set them for next time
-    if (v.textures !== 'flat' || v.lighting !== 'simple' || v.terrain !== 'potato' || v.vegetation !== 'off') {
-      Object.assign(v, { textures: 'flat', lighting: 'simple', terrain: 'potato', vegetation: 'off', preset: 'custom' });
-      return said('switched to the lightest textures and terrain from your next start');
+    // 8. the heaviest switches need a restart: set them for next time. (Textures stay on: switching them off made
+    // every model - and every outfit colour - suddenly go flat, which looked like a bug. Only a player can pick that.)
+    if (v.lighting !== 'simple' || v.terrain !== 'potato' || v.vegetation !== 'off') {
+      Object.assign(v, { lighting: 'simple', terrain: 'potato', vegetation: 'off', preset: 'custom' });
+      return said('switched to the lightest lighting and terrain from your next start');
     }
   }
   G.autoTune = AT; G.autoTuneTick = autoTune;
@@ -1703,6 +1729,7 @@
     // testing aid: G.debugCam = { pos: Vector3, look: Vector3 } overrides the camera for this frame
     // (it lapses by itself after a few seconds, so it can never leave a player's camera stuck)
     if (G.debugCam) { if (!(G.debugCam.until > performance.now())) G.debugCam = null; else { camera.position.copy(G.debugCam.pos); camera.lookAt(G.debugCam.look); camera.updateMatrixWorld(); } }
+    cineFrame();
     if (composer) { finalPass.uniforms.time.value = G.t % 100; finalPass.uniforms.dmg.value = Math.min(1, G.dmgFlash || 0); composer.render(); }
     else renderer.render(scene, camera);
     // screenshot asked for (js/qol.js, F2): read the frame now, before the browser clears the drawing buffer
@@ -1956,6 +1983,7 @@
       const blocking = (mouse.r || keys.KeyK) && !inputLocked && !me.rat && !GN();   // right mouse / touch Block button / K key (rats can't; with a gun it aims)
       // touch players sprint by pushing the stick: stop at 25 stamina so there is always enough left to attack or roll
       const sprint = keys.ShiftLeft && dir.lengthSq() > 0 && me.st > (G.touch ? 25 : 0) && !blocking;
+      G.sprinting = sprint;
       speed = c.speed * (blocking ? 0.45 : sprint ? 1.65 : 1) * (me.speedMul || 1) * (me.spdMul || 1);
       if (HC.TWO_HAND[me.avatar.style]) speed *= sprint ? 0.94 : 0.88;   // a big two-handed weapon slows your walk a little
       speed *= me.fxSpeed || 1;                                            // slowed / hasted by a command
@@ -2004,7 +2032,16 @@
     me.avatar.setHeadVisible(!me.fp || !!G.customizing);
   }
 
-  const camPos = new V3(), camLook = new V3();
+  const camPos = new V3(), camLook = new V3(), _cineV = new V3();
+  // letterbox bars: in during a boss's entrance and while an area / boss title is on screen (G.letterbox(seconds))
+  G.letterbox = sec => { G.lbUntil = Math.max(G.lbUntil || 0, performance.now() + sec * 1000); };
+  function cineFrame() {
+    if (!G.lbTop) return;
+    const on = SV().cinematic !== false && (G.cine || (G.lbUntil || 0) > performance.now());
+    if (on !== G.lbOn) { G.lbOn = on; const h = on ? (innerWidth / innerHeight > 1.2 ? '9vh' : '6vh') : '0'; G.lbTop.style.height = G.lbBot.style.height = h; }
+    const vig = SV().cinematic !== false && !composer;
+    if (vig !== G.vigOn) { G.vigOn = vig; G.vigEl.style.display = vig ? 'block' : 'none'; }
+  }
   function camUpdate(dt) {
     G.shakeA = Math.max(0, (G.shakeA || 0) - dt * 1.5);
     if (G.cine && G.cine.boss) {
@@ -2097,13 +2134,33 @@
       const target = me.pos.clone().add(new V3(0, me.rat ? 0.38 : 1.55, 0)).addScaledVector(right, me.rat ? 0.15 : 0.45);   // a rat's-eye camera sits low
       G.camZoom = HC.damp(G.camZoom || 1, me.act === 'draw' ? 0.62 + 0.1 * (1 - me.draw) : me.rat ? 0.42 : (GN() && me.aiming) ? (GN().zoom || 0.68) : 1, 6, dt);
       // the sniper's scope: the view narrows right in while aiming
-      const wantFov = SV().fov + (me.fp ? 10 : 0), fovNow = GN() && GN().scope && me.aiming ? 16 : wantFov;
+      const cineOn = SV().cinematic !== false;
+      // cinematic: the lens opens a little while you sprint and narrows in during a boss's entrance
+      G.fovKick = HC.damp(G.fovKick || 0, cineOn ? (G.sprinting ? 6 : 0) + (G.cine ? -6 : 0) : 0, 3, dt);
+      const wantFov = SV().fov + (me.fp ? 10 : 0) + G.fovKick, fovNow = GN() && GN().scope && me.aiming ? 16 : wantFov;
       if (Math.abs(camera.fov - fovNow) > 0.1) { camera.fov += (fovNow - camera.fov) * Math.min(1, dt * 10); camera.updateProjectionMatrix(); }   // over the shoulder while drawing
       const dist = (me.lock && me.lock.boss ? 4.5 + me.lock.cfg.h * 0.6 : 4.3) * G.camZoom;
       const pos = target.clone().addScaledVector(f, -dist);
       const fr = W.rayFree(target, pos); if (fr < 1) pos.lerpVectors(target, pos, Math.max(0.15, fr));
       const gy2 = W.heightAt(pos.x, pos.z) + 0.35; if (pos.y < gy2) pos.y = gy2;
-      camPos.copy(pos); camera.position.lerp(camPos, 1 - Math.exp(-20 * dt)); camLook.copy(target); camera.lookAt(camLook);
+      // cinematic: the camera trails the player slightly (a camera operator following, not a rigid rod) - but snaps in
+      // at once when a wall pushes it forward - and the look-at point leads where you are going
+      const blocked = fr < 1, follow = cineOn && !blocked && !me.lock ? 9 : 20;
+      camPos.copy(pos); camera.position.lerp(camPos, 1 - Math.exp(-follow * dt));
+      if (cineOn) {
+        G.camLead = G.camLead || new V3();
+        _cineV.set(me.vel ? me.vel.x : 0, 0, me.vel ? me.vel.z : 0).multiplyScalar(0.06); if (_cineV.length() > 0.4) _cineV.setLength(0.4);   // (a teleport is not a lead)
+        G.camLead.lerp(_cineV, 1 - Math.exp(-3 * dt));
+        target.add(G.camLead);
+      }
+      camLook.copy(target); camera.lookAt(camLook);
+      if (cineOn) {
+        // handheld: a slow breathing drift and a hint of roll, never enough to notice as motion
+        const t = G.t;
+        camera.position.x += (Math.sin(t * 0.83) + Math.sin(t * 1.91) * 0.5) * 0.008;
+        camera.position.y += (Math.sin(t * 1.07 + 1.3) + Math.sin(t * 2.3) * 0.4) * 0.007;
+        camera.rotateZ((Math.sin(t * 0.61) + Math.sin(t * 1.37 + 2) * 0.5) * 0.0035);
+      }
     }
     if (G.shakeA > 0) { camera.position.x += (Math.random() - 0.5) * G.shakeA * 0.4; camera.position.y += (Math.random() - 0.5) * G.shakeA * 0.4; }
     if (me.fx && me.fx.drunk > 0) { camera.rotateZ(Math.sin(G.t * 1.3) * 0.14); camera.rotateX(Math.sin(G.t * 0.9) * 0.05); me.camYaw += Math.sin(G.t * 0.7) * dt * 0.4; }
@@ -2164,6 +2221,7 @@
     scene.fog.color.lerp(tmpC, k); scene.background.copy(scene.fog.color);
     const hemiT = e.hemi + (0.9 - e.hemi) * dv + 0.12 * bl, moonT = e.moon + (1.35 - e.moon) * dv;
     hemi.intensity += (hemiT - hemi.intensity) * k; moon.intensity += (moonT - moon.intensity) * k;
+    if (G.rim) { const rimT = SV().cinematic !== false ? (out ? 0.32 : 0.12) * (1 - 0.6 * dv) : 0; G.rim.intensity += (rimT - G.rim.intensity) * k; G.rim.color.lerp(_c1.setHex(bl ? 0xa04030 : 0x7088b8), k); }
     moon.color.lerp(_c3.setHex(0x9aa4c0).lerp(_c1.setHex(0xfff0dc), dv).lerp(_c2.setHex(0xff4a30), bl), k);
     hemi.color.lerp(_c3.setHex(0x59617a).lerp(_c1.setHex(0xc4cad4), dv).lerp(_c2.setHex(0x7a2a22), bl), k);
     const sky = W.skyMat.uniforms;

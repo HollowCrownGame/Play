@@ -247,6 +247,8 @@
     if ((!flat && !simple) || !m || m.userData.low || m.isShaderMaterial || m.isPointsMaterial || m.isMeshBasicMaterial) return m;
     if (lowCache.has(m)) return lowCache.get(m);
     const col = m.color ? m.color.clone() : new THREE.Color(1, 1, 1);
+    // metals: their texture is the bright specular tint; as a plain diffuse colour it reads as white plastic
+    if (m.metalness > 0.5) col.multiplyScalar(0.55);
     if (flat) {
       if (m.userData.tpKey) col.multiply(new THREE.Color(TP_AVG[m.userData.tpKey] || 0x777777).convertSRGBToLinear()).multiplyScalar(1.6);
       else if (m.map && m.map !== W.tex.grunge) { const a = texAvg(m.map); if (a) col.multiply(a); }
@@ -359,6 +361,23 @@
     const r = box.getSize(new V3()).length() / 2;
     W.placed.push({ o, r, under: x > 1500, box, name });
     return o;
+  };
+  // a house on a slope: a dressed-stone plinth under its walls, from the floor down to the lowest ground beneath it,
+  // so the downhill side stands on stone instead of floating over the grass (hw / hd: half width / depth, metres)
+  let plinthMat = null;
+  W.foundation = function (h, hw, hd, ry) {
+    if (!h || h.position.x > 1500) return;
+    const c = Math.cos(ry), s = Math.sin(ry), at = (u, v) => W.heightAt(h.position.x + u * c + v * s, h.position.z - u * s + v * c);
+    let lo = Infinity;
+    for (const [u, v] of [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1], [0, 1], [-1, 0], [1, 0], [0, 0]]) lo = Math.min(lo, at(u * hw, v * hd));
+    const top = h.position.y + 0.12, depth = top - (lo - 0.35);
+    if (top - lo < 0.18) return;                                    // flat enough: nothing shows
+    plinthMat = plinthMat || new THREE.MeshStandardMaterial({ color: 0x6d675e, roughness: 0.95 });
+    const m = new THREE.Mesh(new THREE.BoxGeometry(hw * 2 + 0.1, depth, hd * 2 + 0.1), plinthMat);
+    m.position.set(h.position.x, top - depth / 2, h.position.z); m.rotation.y = ry;
+    m.castShadow = false; m.receiveShadow = true;
+    W.scene.add(m);
+    if (W.applyLowMaterials) W.applyLowMaterials(m);
   };
   // the nearest spot (spiralling outward) where something of radius r doesn't overlap walls, houses or other props
   W.clearSpot = function (x, z, r) {
@@ -731,8 +750,10 @@
     W.bell = W.church.getObjectByName('bell');
     W.addBox(0, -40, 5.0, 9.4); W.addBox(0, -28.5, 2.8, 2.8); W.addCircle(0, -49, 4.2);
     W.addLight(new V3(0, 8, -24), 0xff9a4a, 2.2, 16, 0.1);
+    // (the three ruins that stood here read as half-built houses - missing half a roof, walls stopping mid-air - so the
+    // village has whole houses in those spots)
     const houses = [['house_a', -24, 12], ['house_b', -27, -10], ['house_c', -16, -25], ['house_b', 22, 14], ['house_a', 27, -5], ['house_c', -11, 31], ['house_a', 15, 33],
-      ['house_ruin', -36, 30], ['house_c', 34, 30], ['house_b', -39, -2], ['house_ruin', 17, -27], ['house_a', -48, 14], ['house_ruin', 46, 8]];
+      ['house_c', -36, 30], ['house_c', 34, 30], ['house_b', -39, -2], ['house_b', 17, -27], ['house_a', -48, 14], ['house_a', 46, 8]];
     const HS = { house_a: [3.25, 4.25], house_b: [2.25, 3.25], house_c: [3.25, 3.25], house_ruin: [3.25, 4.25] };
     W.houses = [];
     houses.forEach(([kind, x, z]) => {
@@ -741,6 +762,7 @@
       h.userData.kind = kind; W.houses.push(h);
       const [hw, hd] = HS[kind];
       W.addBox(x, z, hw * s, hd * s, ry);
+      W.foundation(h, hw * s, hd * s, ry);
       if (kind !== 'house_ruin') { const fwd = new V3(Math.sin(ry), 0, Math.cos(ry)); W.addLight(new V3(x, 2, z).addScaledVector(fwd, hd + 1), 0xff8a3a, 1.4, 9, 0.15); }
     });
     W.place('well', -5, -2, 0.4); W.addCircle(-5, -2, 1.2);
@@ -790,7 +812,8 @@
     W.place('arch', 0, 70, 0, 0.75, -0.2); W.addBox(-2.25, 70, 0.45, 0.5); W.addBox(2.25, 70, 0.45, 0.5);
     W.place('gallows', W.GALLOWS.x, W.GALLOWS.z, 0.7); W.addBox(W.GALLOWS.x, W.GALLOWS.z, 1.9, 1.9, 0.7);
     W.place('watchtower', W.TOWER.x, W.TOWER.z, 0); W.addCircle(W.TOWER.x, W.TOWER.z, 3.2);
-    [[-130, 190], [-118, 205], [-145, 178]].forEach(([x, z], i) => { const ry = rand() * 6; W.place('house_ruin', x, z, ry, 1); W.addBox(x, z, 3.3, 2.8, ry); });
+    // three abandoned forest homes (whole houses now - the ruin model looked unfinished, not ruined)
+    [[-130, 190], [-118, 205], [-145, 178]].forEach(([x, z], i) => { const ry = rand() * 6; const h = W.place(i === 1 ? 'house_c' : 'house_b', x, z, ry, 1); W.addBox(x, z, 3.3, 2.8, ry); W.foundation(h, i === 1 ? 3.25 : 2.25, i === 1 ? 3.25 : 3.25, ry); });
     W.place('wagon', 60, 16, 1.2); W.addBox(60, 16, 1.0, 2.0, 1.2);
   }
 

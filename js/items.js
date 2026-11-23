@@ -10,14 +10,15 @@
   // ================================================================ catalogue
   const RAR = [
     { name: 'Common', color: '#a8a39a', mult: 1.0, glow: 0 },
-    { name: 'Uncommon', color: '#5fc45a', mult: 1.12, glow: 0 },
-    { name: 'Rare', color: '#4f94ff', mult: 1.26, glow: 0.35 },
-    { name: 'Epic', color: '#b562ff', mult: 1.42, glow: 0.55 },
-    { name: 'Legendary', color: '#ff9a1f', mult: 1.62, glow: 0.8 },
-    { name: 'Mythic', color: '#ff3b3b', mult: 1.9, glow: 1.0 },
-    { name: 'Unholy', color: '#e0105a', mult: 2.3, glow: 1.3, unholy: true },
+    { name: 'Uncommon', color: '#5fc45a', mult: 1.25, glow: 0 },
+    { name: 'Rare', color: '#4f94ff', mult: 1.55, glow: 0.35 },
+    { name: 'Epic', color: '#b562ff', mult: 1.9, glow: 0.55 },
+    { name: 'Legendary', color: '#ff9a1f', mult: 2.35, glow: 0.8 },
+    { name: 'Mythic', color: '#ff3b3b', mult: 2.9, glow: 1.0 },
+    // vanishingly rare (see RW below) and far above everything else
+    { name: 'Unholy', color: '#e0105a', mult: 4.0, glow: 1.6, unholy: true },
     // never drops, never sold, never traded: only an admin can give it, and only admins can hold it
-    { name: 'Admin', color: '#18e8ff', mult: 3, glow: 1.5, admin: true },
+    { name: 'Admin', color: '#18e8ff', mult: 5, glow: 1.6, admin: true },
   ];
   const ADMIN_R = 7;
   const PERKS = {
@@ -25,7 +26,7 @@
     leech: { name: 'Leeching', desc: 'Heals you for 6% of the damage dealt.' },
     swift: { name: 'Swift', desc: 'Attacks 15% faster.' },
     brutal: { name: 'Brutal', desc: '+10% damage, +40% stagger.' },
-    unholy: { name: 'Unholy', desc: '+15% damage and steals 4% of it as life. Wreathed in crimson.' },
+    unholy: { name: 'Unholy', desc: '+40% damage, steals 10% of it as life, strikes 12% faster and staggers 50% harder. Wreathed in crimson.' },
   };
   // kind: weapon | use (consumable) | ammo | trinket.  r: fixed rarity for consumables/ammo
   const BASES = {
@@ -188,9 +189,10 @@ heater: { name: 'Heater Shield', kind: 'shield', model: 'heater', icon: '', abso
     const it = rat ? null : I.weapon(), base = rat ? { style: 'rat' } : it ? B(it.b) : { style: 'unarmed' }, S = HC.STYLES[base.style] || HC.STYLES.sword;   // bare hands = fists
     const s = Object.assign({}, S[kind === 'heavy' ? 'heavy' : 'light']);
     const r = it ? RAR[it.r || 0].mult : 1, p = it && it.p;
-    s.dmg *= r * (p === 'brutal' ? 1.1 : p === 'unholy' ? 1.15 : 1) * (base.dmgMul || 1);
-    if (base.fast) { s.dur *= 0.88; s.hit *= 0.88; s.st *= 0.85; } s.poise *= p === 'brutal' ? 1.4 : 1;
+    s.dmg *= r * (p === 'brutal' ? 1.1 : p === 'unholy' ? 1.4 : 1) * (base.dmgMul || 1);
+    if (base.fast) { s.dur *= 0.88; s.hit *= 0.88; s.st *= 0.85; } s.poise *= p === 'brutal' ? 1.4 : p === 'unholy' ? 1.5 : 1;
     if (p === 'swift') { s.dur *= 0.85; s.hit *= 0.85; }
+    if (p === 'unholy') { s.dur *= 0.88; s.hit *= 0.88; }
     s.perk = p; s.ranged = !!S.ranged; s.style = base.style;
     return s;
   };
@@ -302,17 +304,21 @@ heater: { name: 'Heater Shield', kind: 'shield', model: 'heater', icon: '', abso
     let d = null;
     try { if (O() && O().ready && O().uid) d = await O().loadInv(); } catch (e) { console.warn('inventory load', e); }
     if (!d) { try { d = JSON.parse(localStorage.getItem(LKEY())); } catch (e) { } }
+    // your character's progress rides in the same saved document (js/progress.js: level, stats, embers, checkpoint...)
+    I.prog = (d && d.prog) || null; if (HC.Progress) HC.Progress.loaded(I.prog);
     if (!adopt(d)) { starterKit(); I.loaded = true; await I.save(); }
     I.loaded = true; changed();
   };
   I.save = async function () {
     clearTimeout(saveT);
     if (guest()) return;
-    const d = { items: I.inv, equip: I.equip, quick: I.quick, at: Date.now() };
+    const d = { items: I.inv, equip: I.equip, quick: I.quick, at: Date.now(), prog: I.progNow() };
     try { localStorage.setItem(LKEY(), JSON.stringify(d)); } catch (e) { }
     try { if (I.loaded && O() && O().ready && O().uid) await O().saveInv(JSON.parse(JSON.stringify(d))); } catch (e) { console.warn('inventory save', e); }
   };
-  addEventListener('beforeunload', () => { if (guest()) return; try { localStorage.setItem(LKEY(), JSON.stringify({ items: I.inv, equip: I.equip, quick: I.quick, at: Date.now() })); } catch (e) { } });
+  // progress to save: live from the game once you are in the world, else what was loaded (never undefined: Firestore refuses it)
+  I.progNow = () => { let p = null; try { p = HC.Progress && HC.Progress.snap(); } catch (e) { } p = p || I.prog || null; if (p) I.prog = p; return p ? JSON.parse(JSON.stringify(p)) : null; };
+  addEventListener('beforeunload', () => { if (guest()) return; try { localStorage.setItem(LKEY(), JSON.stringify({ items: I.inv, equip: I.equip, quick: I.quick, at: Date.now(), prog: I.progNow() })); } catch (e) { } });
 
   // ================================================================ using items (in a journey)
   I.use = function (k) {
@@ -335,7 +341,9 @@ heater: { name: 'Heater Shield', kind: 'shield', model: 'heater', icon: '', abso
 
   // ================================================================ loot (host rolls, everyone sees, first to take it keeps it)
   const LOOT_CHANCE = { hollow: 0.2, drowned: 0.22, knight: 0.5, arbalist: 0.45, wraith: 0.45 };
-  const RW = [52, 26, 13, 6, 2.5, 0.5, 0.12];
+  // drop weights per rarity. Unholy: ~1 in 20,000 ordinary drops; a boss's three boosted drops together ~1%
+  // (it used to be ~1 in 150 drops, mostly because the Unholy-only Crownbreaker forced its rarity up - see I.random)
+  const RW = [52, 26, 13, 6, 2.5, 0.5, 0.06];
   function rollRarity(boost = 0) {
     const w = RW.map((x, i) => x * Math.pow(1 + boost, i));
     let t = Math.random() * w.reduce((s, x) => s + x, 0);
@@ -352,7 +360,11 @@ heater: { name: 'Heater Shield', kind: 'shield', model: 'heater', icon: '', abso
     if (roll < 0.25) return I.make(Math.random() < 0.75 ? 'arrow' : 'firearrow', 0, 6 + Math.floor(Math.random() * 14));
     if (roll < 0.55) return I.make(USES[Math.floor(Math.random() * USES.length)], 0, 1 + (Math.random() < 0.3 ? 1 : 0));
     const pool = roll < 0.74 ? WEAPONS : roll < 0.88 ? ARMORS : roll < 0.93 ? SHIELDS : TRINKETS;
-    return I.make(pool[Math.floor(Math.random() * pool.length)], Math.max(minR, rollRarity(boost)));
+    // roll the rarity first, then pick only from items that come in it: an item that only exists as Unholy (the
+    // Crownbreaker) must not turn an ordinary roll into an Unholy drop
+    const r = Math.max(minR, rollRarity(boost)), fits = pool.filter(b => I.range(b)[0] <= r);
+    const list = fits.length ? fits : pool;
+    return I.make(list[Math.floor(Math.random() * list.length)], r);
   };
   I.rollLoot = function (e) {          // host only, on an enemy death
     const pos = e.pos;
@@ -497,7 +509,7 @@ heater: { name: 'Heater Shield', kind: 'shield', model: 'heater', icon: '', abso
     const base = B(it.b), R = RAR[it.r || 0];
     let lines = [];
     if (base.kind === 'weapon') {
-      const S = HC.STYLES[base.style], m = R.mult * (it.p === 'brutal' ? 1.1 : 1);
+      const S = HC.STYLES[base.style], m = R.mult * (it.p === 'brutal' ? 1.1 : it.p === 'unholy' ? 1.4 : 1);
       lines.push(`Damage ${Math.round(S.light.dmg * m)} / heavy ${Math.round(S.heavy.dmg * m)}${S.heavy.n ? ' x' + S.heavy.n : ''}`);
       if (S.ranged && base.ammo) lines.push(`Arrows: ${I.count('arrow')} iron, ${I.count('firearrow')} ember`);
     }

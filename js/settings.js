@@ -25,7 +25,7 @@
     high: { renderScale: 'auto', viewDist: 1.0, vegetation: 'high', terrain: 'high', bloom: true, grain: true, lights: 8, animLod: true, textures: 'full', lighting: 'full', particles: true, fpsCap: 0, crowd: 'far' },
     ultra: { renderScale: '1', viewDist: 1.35, vegetation: 'high', terrain: 'high', bloom: true, grain: true, lights: 8, animLod: false, textures: 'full', lighting: 'full', particles: true, fpsCap: 0, crowd: 'far' },
   };
-  S.v = Object.assign({ preset: 'medium', showFps: false, fov: 65, sens: 1, vMaster: 0.9, vMusic: 0.55, vSfx: 1.0, look: 'cycle', brightness: 1, dayLen: 16, autoTune: true }, S.PRESETS.medium);
+  S.v = Object.assign({ preset: 'medium', showFps: false, fov: 65, sens: 1, vMaster: 0.9, vMusic: 0.55, vSfx: 1.0, look: 'cycle', brightness: 1, dayLen: 16, autoTune: true, cinematic: true }, S.PRESETS.medium);
 
   // ---- what is this device? The graphics chip (from WebGL), CPU cores, memory and screen size decide the preset.
   HC.detectDevice = function () {
@@ -70,6 +70,12 @@
     if (saved && S.v.preset === 'potato' && !S.v.detected) { Object.assign(S.v, S.PRESETS.phone); S.v.preset = 'phone'; }
     S.v.phoneFix1 = true; try { localStorage.setItem(KEY, JSON.stringify(S.v)); } catch (e) { }
   }
+  // one-time: the auto-optimizer used to switch textures off by itself (models and outfit colours went flat, "textures
+  // don't work"). Turn them back on for anyone it did that to - a custom preset with flat textures is its fingerprint.
+  if (saved && !S.v.texFix1) {
+    if (S.v.textures === 'flat' && S.v.preset === 'custom') S.v.textures = 'full';
+    S.v.texFix1 = true; try { localStorage.setItem(KEY, JSON.stringify(S.v)); } catch (e) { }
+  }
   // the last load crashed: force the lightest settings (not saved, so Settings still shows the player's choice)
   if (HC.safeLevel) Object.assign(S.v, S.PRESETS.potato, { renderScale: '0.4', viewDist: 0.5 });
   S.save = () => { try { localStorage.setItem(KEY, JSON.stringify(S.v)); } catch (e) { } };
@@ -99,6 +105,7 @@
     ['lights', 'Dynamic lights', 'select', { 0: 'None', 1: '1', 2: '2', 3: '3', 4: '4', 6: '6', 8: '8' }],
     ['bloom', 'Bloom glow', 'check'],
     ['grain', 'Film grain & vignette', 'check'],
+    ['cinematic', 'Cinematic look (colour grade, letterbox for big moments, handheld camera)', 'check'],
     ['animLod', 'Reduce animation rate for distant enemies', 'check'],
     ['showFps', 'Show FPS', 'check'],
     ['fov', 'Field of view', 'range', [50, 90, 1]],
