@@ -547,6 +547,10 @@
         this.weapon.position.set(0.1, -0.12 - (long ? 0.03 : 0), long ? 0.26 : 0.46);   // grip: long guns tucked in, pistols at arm's length
         this.weapon.quaternion.identity(); this.weapon.scale.setScalar(1 / (r.look.scale || 1));
         pivot.add(this.weapon); r.model.add(pivot); this.gunPivot = pivot; this.gunRest = this.weapon.position.clone();
+        // the pivot rides on the chest: where the chest sits in the gun's idle pose is the zero point (see gunHands)
+        const ch = r.b.spine_03 || r.b.spine_02;
+        this.gunChest0 = ch ? r.withPose(S.idle || 'Idle_Loop', 0.0, () => { r.model.updateMatrixWorld(true); return r.model.worldToLocal(ch.getWorldPosition(new V3())); }) : null;
+        this.gunFollow = new V3(); this.gunSway = 0;
         this.rh = this.measureFist('hand_r', 'Punch_Cross', 0.3, {});
         // the support hand: on the handguard / pump / front handle (measured on each model), else under the barrel
         this.lh = GN.support ? this.measureLeftFist({ slide: GN.support[1], y: GN.support[0], support: true })
@@ -600,7 +604,24 @@
       this.gunRl = damp(this.gunRl || 0, this.gunReload > 0 ? 1 : 0, 10, dt);
       if (this.gunReload > 0) this.gunReload = Math.max(0, this.gunReload - dt);
       const pitch = Math.max(-0.9, Math.min(0.9, (this.pitch || 0) - 0.12)), kick = this.gunKick || 0;
-      P.rotation.set(-pitch + this.gunRl * 0.55 - kick * 0.5 + (1 - this.gunW) * 0.9, 0, this.gunRl * 0.35, 'YXZ');
+      // follow the chest: walking bob, running lean, crouching, landing - the gun moves with the body, not on a fixed spot
+      const ch = r.b.spine_03 || r.b.spine_02;
+      if (ch && this.gunChest0) {
+        r.model.updateMatrixWorld(true);
+        const c = r.model.worldToLocal(ch.getWorldPosition(new V3())).sub(this.gunChest0);
+        if (Number.isFinite(c.x + c.y + c.z)) {                                // (a bad frame, a roll or a fall never flings it away)
+          c.clampLength(0, 0.6);
+          this.gunFollow.lerp(c, Math.max(0, Math.min(1, 1 - Math.exp(-Math.max(0, dt || 0) * 18))));
+        }
+        if (!Number.isFinite(this.gunFollow.x + this.gunFollow.y + this.gunFollow.z)) this.gunFollow.set(0, 0, 0);
+        this.gunFollow.clampLength(0, 0.6);
+      }
+      P.position.set(-0.16, 1.42, 0.02).add(this.gunFollow || _t.set(0, 0, 0));
+      // a little sway that grows with speed (it settles to dead still when you stop to aim)
+      const sp = Math.min(1, (this.speed || 0) / 5);
+      this.gunSway = (this.gunSway || 0) + dt * (4 + (this.speed || 0) * 1.6);
+      const swZ = Math.sin(this.gunSway) * 0.05 * sp, swX = Math.abs(Math.cos(this.gunSway)) * 0.035 * sp, swY = Math.sin(this.gunSway * 0.5) * 0.04 * sp;
+      P.rotation.set(-pitch + this.gunRl * 0.55 - kick * 0.5 + (1 - this.gunW) * 0.9 + swX, swY, this.gunRl * 0.35 + swZ, 'YXZ');
       this.weapon.position.copy(this.gunRest).add(new V3(0, 0, -kick * 0.12));
       if (this.gunW < 0.02) return;
       r.model.updateMatrixWorld(true);

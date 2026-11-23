@@ -911,6 +911,7 @@
     if (e.type !== 'watcher') A.play(e.type === 'sentinel' ? 'stone' : metal ? 'hit_armor' : pierce ? 'arrow_hit' : (S.punch && !o.ranged) ? 'hurt' : o.heavy ? 'hit_heavy' : 'hit', hp, o.ranged ? 0.8 : 0.9);
     if (metal && e.type !== 'sentinel') A.play('hit_plate', hp, 0.5);
     if (me.avatar.style === 'axe' && !o.ranged && !metal) A.play('chop', hp, 0.45);
+    if (G.onHit) try { G.onHit(e, dmg, o); } catch (x) { }                   // damage numbers, health bars (js/qol.js)
     const steal = (o.perk === 'leech' ? 0.06 : 0) + (me.leech || 0);
     if (steal && e.type !== 'watcher') me.hp = Math.min(me.maxHp, me.hp + dmg * steal);
     if (Net.isHost()) e.takeHit(dmg, poise, me.pos, me.id);
@@ -1697,8 +1698,13 @@
     if (G.hitstop > 0) { G.hitstop -= dt; dt *= 0.15; }
     dt *= G.timeScale || 1;
     G.t += dt; update(dt);
+    // testing aid: G.debugCam = { pos: Vector3, look: Vector3 } overrides the camera for this frame
+    // (it lapses by itself after a few seconds, so it can never leave a player's camera stuck)
+    if (G.debugCam) { if (!(G.debugCam.until > performance.now())) G.debugCam = null; else { camera.position.copy(G.debugCam.pos); camera.lookAt(G.debugCam.look); camera.updateMatrixWorld(); } }
     if (composer) { finalPass.uniforms.time.value = G.t % 100; finalPass.uniforms.dmg.value = Math.min(1, G.dmgFlash || 0); composer.render(); }
     else renderer.render(scene, camera);
+    // screenshot asked for (js/qol.js, F2): read the frame now, before the browser clears the drawing buffer
+    if (G.shotCb) { const cb = G.shotCb; G.shotCb = null; try { cb(renderer.domElement.toDataURL('image/png')); } catch (e) { cb(null); } }
   }
   function update(dt) {
     if (!me) return;
@@ -2024,13 +2030,34 @@
     if (me.driving && me.car) {
       // the view swings back in behind the car as it moves (look around with the mouse)
       const car = me.car, spd = Math.abs(car.vF);
-      if (spd > 1.5) me.camYaw += HC.angDiff(me.camYaw, car.vF < -1 ? car.yaw + Math.PI : car.yaw) * Math.min(1, dt * (1.2 + spd * 0.08));
+      if (spd > 1.5 && !me.fp) me.camYaw += HC.angDiff(me.camYaw, car.vF < -1 ? car.yaw + Math.PI : car.yaw) * Math.min(1, dt * (1.2 + spd * 0.08));
       const cpd = Math.cos(me.camPitch), fd = new V3(Math.sin(me.camYaw) * cpd, -Math.sin(me.camPitch), Math.cos(me.camYaw) * cpd);
       if (me.fp) {
-        const eye = car.eyeWorld();
-        camera.position.copy(eye); camera.near = 0.05; camera.updateProjectionMatrix(); camera.lookAt(eye.clone().add(fd));
+        // cockpit, like a racing game: the camera is bolted to the car (it pitches and rolls with the body over every
+        // bump), looks down the bonnet, and the mouse only glances around - the view springs back to the road ahead.
+        // Your head leans out of corners and nods under braking and acceleration; the road rumbles at speed; the
+        // field of view widens as you go faster.
+        const C = G.cockpit = G.cockpit || { sway: 0, nod: 0, lastV: car.vF, t: 0 };
+        C.t += dt;
+        // eyes back on the road: a glance with the mouse always eases back to straight ahead (at any speed, even parked)
+        me.camYaw += HC.angDiff(me.camYaw, car.yaw) * Math.min(1, dt * 2.2);
+        me.camPitch += (0.06 - me.camPitch) * Math.min(1, dt * 2.2);
+        const glanceYaw = Math.max(-1.9, Math.min(1.9, HC.angDiff(car.yaw, me.camYaw))), glancePitch = Math.max(-0.45, Math.min(0.55, me.camPitch));
+        const lat = car.steer * car.vF * Math.abs(car.vF) / 2.55, acc = (car.vF - C.lastV) / Math.max(1e-3, dt); C.lastV = car.vF;
+        C.sway += (Math.max(-0.07, Math.min(0.07, lat * 0.0035)) - C.sway) * Math.min(1, dt * 5);
+        C.nod += (Math.max(-0.05, Math.min(0.05, -acc * 0.004)) - C.nod) * Math.min(1, dt * 4);
+        const rumble = Math.min(1, spd / 35), noise = k => (Math.sin(C.t * 37 + k) + Math.sin(C.t * 23.7 + k * 2)) * 0.5;
+        const q = car.root.quaternion.clone()
+          .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI + glanceYaw, 0)))
+          .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(-glancePitch - C.nod + noise(1) * 0.004 * rumble, 0, C.sway * 1.2 + noise(3) * 0.003 * rumble)));
+        const eye = car.eyeWorld().addScaledVector(car.left(), -C.sway * 0.6).add(new V3(0, noise(5) * 0.006 * rumble - C.nod * 0.4, 0));
+        camera.position.copy(eye); camera.quaternion.copy(q);
+        const fovC = SV().fov + 4 + Math.min(14, spd * 0.32);
+        if (camera.near !== 0.05 || Math.abs(camera.fov - fovC) > 0.05) { camera.near = 0.05; camera.fov += (fovC - camera.fov) * Math.min(1, dt * 4); camera.updateProjectionMatrix(); }
+        G.cockpitFov = true;
       } else {
         if (camera.near !== 0.1) { camera.near = 0.1; camera.updateProjectionMatrix(); }
+        if (G.cockpitFov) { G.cockpitFov = false; camera.fov = SV().fov; camera.updateProjectionMatrix(); }
         const target = car.pos.clone().add(new V3(0, 1.35, 0));
         const dist = 6.8 + Math.min(3, spd * 0.06);
         const pos = target.clone().addScaledVector(fd, -dist); pos.y += 0.9;
@@ -2061,6 +2088,7 @@
       G.fpEye.x = eye.x; G.fpEye.z = eye.z; G.fpEye.y = HC.damp(G.fpEye.y, eye.y, 18, dt);
       if (G.fpEye.distanceTo(eye) > 1) G.fpEye.copy(eye);
       camera.position.copy(G.fpEye);
+      if (G.cockpitFov) { G.cockpitFov = false; camera.fov = SV().fov + 10; camera.updateProjectionMatrix(); }   // out of the car: the normal first-person view
       if (camera.near !== 0.04) { camera.near = 0.04; camera.updateProjectionMatrix(); }
       camera.lookAt(G.fpEye.clone().add(f));
     } else {

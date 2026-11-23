@@ -210,7 +210,8 @@ heater: { name: 'Heater Shield', kind: 'shield', model: 'heater', icon: '', abso
   I.count = b => I.inv.filter(x => x.b === b).reduce((s, x) => s + x.n, 0);
   I.add = function (it, quiet) {
     if (!it || !B(it.b)) return false;
-    if (I.adminOnly(it.b)) { if (!amAdmin()) { if (!quiet) note('Only admins can hold that.'); return false; } it.r = ADMIN_R; }
+    // admin items: admins can always hold them; anyone else only when an admin gave it to them (it.g = granted)
+    if (I.adminOnly(it.b)) { if (!amAdmin() && !it.g) { if (!quiet) note('Only admins can hold that.'); return false; } it.r = ADMIN_R; }
     if (stackable(it)) {
       let left = it.n;
       I.inv.filter(x => x.b === it.b && x.r === it.r && x.n < STACK[B(it.b).kind]).forEach(x => { const m = Math.min(left, STACK[B(x.b).kind] - x.n); x.n += m; left -= m; });
@@ -246,7 +247,7 @@ heater: { name: 'Heater Shield', kind: 'shield', model: 'heater', icon: '', abso
   const amAdmin = () => !!(HC.Access && HC.Access.isAdmin && HC.Access.isAdmin());
   I.equipItem = function (k) {
     const it = I.find(k); if (!it) return;
-    if (I.adminOnly(it.b) && !amAdmin()) { note('Only admins can use that.'); return; }
+    if (I.adminOnly(it.b) && !amAdmin() && !it.g) { note('Only admins can use that.'); return; }
     const kind = B(it.b).kind;
     if (kind !== 'use' && kind !== 'ammo' && !I.isEquipped(k)) equipSound(B(it.b));
     if (kind === 'weapon') I.equip.w = k;

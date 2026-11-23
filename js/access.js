@@ -140,7 +140,7 @@
   // ---- admin weapons: one command each (/pistol, /minigun, /corolla...). Admin items can only be held by admins.
   Object.entries(HC.Items.BASES).filter(([, b]) => b.adminOnly).forEach(([k, b]) => {
     let id = k.replace(/^gun_/, ''); if (CMDS[id]) id = 'give' + id;
-    CMDS[id] = { ...P, cat: 'Admin weapons', label: b.name, desc: `Give the ${b.name} (Admin rarity). Only admins can hold it`, self: true, adminOnly: true, gun: k, params: [num('n', 'amount', 1, 1, 10)] };
+    CMDS[id] = { ...P, cat: 'Admin weapons', label: b.name, desc: `Give the ${b.name} (Admin rarity) to anyone you pick - they can hold and use it even if they are not an admin`, self: true, adminOnly: true, gun: k, params: [num('n', 'amount', 1, 1, 10)] };
   });
   // ---- forms (js/extras.js): run the same command again to turn back
   Object.assign(CMDS, {
@@ -157,7 +157,9 @@
         sel('lights', 'lights sabotage', () => [['1', 'on'], ['0', 'off']], '1'), sel('ghosts', 'ghosts do tasks', () => [['1', 'on'], ['0', 'off']], '1')] },
     traitorend: { ...WD, cat: 'Games', label: 'End traitor game', desc: 'Stop the round for everyone and put things back' },
   });
-  const FREE = { help: 'List the commands you can use', players: 'Who is in this journey', whoami: 'Your account and role' };
+  const FREE = { help: 'List the commands you can use', players: 'Who is in this journey', whoami: 'Your account and role',
+    stuck: 'Stuck in a wall or a hole? Back to the last ember you rested at', coords: 'Where you are', afk: 'Toggle: tell everyone you are away',
+    roll: 'Roll dice for everyone to see (/roll 20)', time: 'Your real clock and the time of day in Veyr' };
 
   AC.isAdmin = () => !!AC.profile && !AC.guest && (AC.maker || AC.profile.admin) && !O.isOff(AC.profile);
   AC.role = p => (p && p.role && AC.roles[p.role]) || null;
@@ -181,6 +183,7 @@
     if (!q) return [];
     if (allowAll && q.toLowerCase() === 'all') return list;
     const ql = q.toLowerCase();
+    if (ql === 'me' || ql === 'self') return list.filter(p => p.local);
     const exact = list.filter(p => p.name.toLowerCase() === ql);
     return exact.length ? exact : list.filter(p => p.name.toLowerCase().startsWith(ql)).slice(0, 1);
   }
@@ -199,7 +202,18 @@
     const parts = line.trim().split(/\s+/), cmd = (parts.shift() || '').toLowerCase();
     if (!cmd) return;
     if (FREE[cmd]) {
-      if (cmd === 'help') { const mine = Object.keys(CMDS).filter(c => AC.can(c)); sys('Commands: /help /players /whoami' + (AC.guest ? '' : ' /deactivate (your own account)') + (mine.length ? ' ' + mine.map(c => '/' + c).join(' ') : '') + (mine.length ? '  (easier: open the Command menu with F8)' : '')); return; }
+      if (cmd === 'help') { const mine = Object.keys(CMDS).filter(c => AC.can(c)); sys('Commands: /help /players /whoami /stuck /coords /afk /roll /time' + (AC.guest ? '' : ' /deactivate (your own account)') + (mine.length ? ' ' + mine.map(c => '/' + c).join(' ') : '') + (mine.length ? '  (easier: open the Command menu with F8)' : '')); return; }
+      if (cmd === 'stuck') {
+        const m = api().me(); if (!m || !G().started) return sys('Start a journey first.');
+        if (m.downed || G().activeBoss) return sys('Not while fallen or in a boss fight.');
+        if ((AC.stuckT || 0) > Date.now()) return sys(`Wait ${Math.ceil((AC.stuckT - Date.now()) / 1000)} s.`);
+        AC.stuckT = Date.now() + 30000;
+        api().travel((m.spawn || HC.World.START).clone(), m.yaw); return sys('Pulled back to the last ember you rested at.');
+      }
+      if (cmd === 'coords') { const m = api().me(); return sys(m ? `You are in ${HC.World.areaName(m.zone) || m.zone} at ${m.pos.x.toFixed(0)}, ${m.pos.y.toFixed(0)}, ${m.pos.z.toFixed(0)}.` : 'Not in the world.'); }
+      if (cmd === 'afk') { AC.afk = !AC.afk; const m = api().me(); if (m) G().event({ t: 'chat', from: m.name, text: AC.afk ? '(is away)' : '(is back)', tag: 'AFK', color: '#8a8273' }); return; }
+      if (cmd === 'roll') { const n = Math.max(2, Math.min(1000, parseInt(parts[0]) || 6)), m = api().me(); if (m) G().event({ t: 'chat', from: m.name, text: `rolled a d${n}: ${1 + Math.floor(Math.random() * n)}`, tag: 'Dice', color: '#c9a35a' }); return; }
+      if (cmd === 'time') { const tod = G() && G().tod != null ? G().tod : null; const h = tod == null ? null : Math.floor(((tod * 24) + 24) % 24); return sys(`It is ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} for you${h == null ? '' : `, and about ${h}:00 in Veyr`}.`); }
       if (cmd === 'players') return sys('In this journey: ' + [...G().players.values()].map(p => p.name).join(', '));
       if (cmd === 'whoami') { const t = tagOf(AC.profile); return sys(`${AC.profile.name}${AC.guest ? ' (guest demo, nothing is saved)' : ''}${t ? ' [' + t.tag + ']' : ''}${O.mode === 'local' ? ' (local test mode)' : ''}`); }
     }
@@ -245,7 +259,7 @@
       if (cmd === 'kick' && pick.pids.includes(Net.pid)) throw new Error('You cannot kick yourself.');
       if (args.item && HC.Items.adminOnly(args.item)) {
         if (!AC.isAdmin()) throw new Error('Only admins can hand out Admin items.');
-        if (cmd === 'drop') throw new Error('Admin items cannot be dropped on the ground - use Give item on an admin.');
+        if (cmd === 'drop') throw new Error('Admin items cannot be dropped on the ground - use Give item on the player instead.');
       }
       if (C.text && !args.text) throw new Error('Type a message first.');
       if ((cmd === 'announce' || cmd === 'whisper') && !String(args.text || '').trim()) throw new Error('Type a message first.');
@@ -334,8 +348,11 @@
         const I = HC.Items, r = lim(A.r, 0, 6, 0), n = lim(A.n, 1, 99, 1), one = I.make(A.item, r, 1);
         const stack = !!(one && I.stackable(one));
         let dropped = 0;
+        const adminItem = I.adminOnly(A.item);
         (stack ? [I.make(A.item, r, n)] : Array.from({ length: n }, () => I.make(A.item, r, 1))).forEach(it => {
-          if (it && !I.add(it)) { I.dropAt(it, me.pos.clone(), 0); dropped++; }
+          if (!it) return;
+          if (adminItem) it.g = 1;                     // given by an admin: theirs to hold and use, admin or not
+          if (!I.add(it)) { if (!adminItem) I.dropAt(it, me.pos.clone(), 0); dropped++; }   // (admin items never lie on the ground)
         });
         a.message(`${e.by} gave you ${I.name(one)}${n > 1 ? ' x' + n : ''}${dropped ? ' (satchel full - dropped at your feet)' : ''}.`);
       } break;
@@ -460,8 +477,8 @@
         if (C.gun) {                                     // one of the admin weapon commands
           if (mine && me) {
             const I = HC.Items, n = lim(A.n, 1, 10, 1); let got = 0;
-            for (let i = 0; i < n; i++) { const it = I.make(C.gun, 0, 1); if (!it) break; if (I.add(it, true)) got++; else if (AC.isAdmin()) { I.dropAt(it, me.pos.clone(), 0); got++; } }
-            a.message(got ? `${e.by} gave you the ${C.label}${got > 1 ? ' x' + got : ''}.` : `${e.by} tried to give you the ${C.label}, but only admins can hold it.`);
+            for (let i = 0; i < n; i++) { const it = I.make(C.gun, 0, 1); if (!it) break; it.g = 1; if (I.add(it, true)) got++; }
+            a.message(got ? `${e.by} gave you the ${C.label}${got > 1 ? ' x' + got : ''}.` : `${e.by} tried to give you the ${C.label}, but your satchel is full.`);
           }
         } else if (HC.Extras) HC.Extras.adm(e, { mine, host, me, args: A });
       }

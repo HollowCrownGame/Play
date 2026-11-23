@@ -6,7 +6,7 @@
   const V3 = THREE.Vector3, W = HC.World;
   const L = 2.55, TRACK = 1.22, WHEEL_R = 0.31;         // wheelbase, track, tyre radius (from the model)
   const SEAT = new V3(0.36, 0.5, -0.2);                 // driver's hip point (car space)
-  const EYE = new V3(0.36, 1.12, -0.1);
+  const EYE = new V3(0.36, 1.19, -0.17);                // the driver's eyes: high enough to see the road over the dash
   // the Sitting_Idle_Loop clip puts the hips 0.54 m above and 0.33 m behind the character's root
   const HIP_UP = 0.54, HIP_BACK = 0.33;
   const DOOR = new V3(1.55, 0, -0.1);                   // where you step out (driver's side)

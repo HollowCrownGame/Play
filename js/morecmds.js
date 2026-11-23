@@ -312,11 +312,147 @@
     }, () => { if (wxFx === f) wxFx = null; }, obj);
   }
 
+  // ================================================================ silly commands
+  const SILLY = {
+    fart: { ...P, cat: 'Silly', label: 'Fart', desc: 'A green cloud and a noise. Anyone standing close gets blown back', self: true },
+    achoo: { ...P, cat: 'Silly', label: 'Sneeze', desc: 'A sneeze so big it knocks them backwards', self: true },
+    bonk: { ...P, cat: 'Silly', label: 'Bonk', desc: 'BONK. Squashed flat and dazed for a moment' },
+    yeet: { ...P, cat: 'Silly', label: 'Yeet', desc: 'Throw them across the map', self: true, params: [num('f', 'power', 25, 5, 80)] },
+    slip: { ...P, cat: 'Silly', label: 'Banana peel', desc: 'They slip and land flat on their back' },
+    scream: { ...P, cat: 'Silly', label: 'Scream', desc: 'They let out a horrible scream. Everyone near jumps', self: true },
+    jelly: { ...P, cat: 'Silly', label: 'Jelly', desc: 'They wobble like jelly', self: true, params: [sec(10, 120)] },
+    moonwalk: { ...P, cat: 'Silly', label: 'Moonwalk', desc: 'Their legs walk backwards whatever they do', self: true, params: [sec(15, 120)] },
+    helicopter: { ...P, cat: 'Silly', label: 'Helicopter', desc: 'They spin and lift off', self: true, params: [sec(6, 30)] },
+    clown: { ...P, cat: 'Silly', label: 'Clown', desc: 'Big head, rainbow clothes, a honk with every few steps', self: true, params: [sec(30, 600)] },
+    fakecrash: { ...P, cat: 'Silly', label: 'Fake crash', desc: 'Prank: their game "stops responding" for a few seconds' },
+    lava: { ...WD, cat: 'Silly', label: 'Floor is lava', desc: 'Everyone has to keep moving (or be in the air): standing still burns', params: [sec(30, 300)] },
+    hotpotato: { ...WD, cat: 'Silly', label: 'Hot potato', desc: 'Someone is holding a burning potato. Touch another player to pass it before it blows', params: [sec(30, 120)] },
+  };
+  Object.assign(CMDS, SILLY);
+  // words over a player's head (DOM, projected each frame)
+  const words = document.createElement('div'); words.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:5;overflow:hidden'; document.body.appendChild(words);
+  function sayOver(p, text, color = '#ffe08a', size = 34, dur = 1.4) {
+    const d = document.createElement('div'); d.textContent = text;
+    d.style.cssText = `position:absolute;transform:translate(-50%,-50%);font:900 ${size}px 'Cinzel',serif;color:${color};text-shadow:0 3px 4px #000,0 0 10px rgba(0,0,0,.7);white-space:nowrap`;
+    words.appendChild(d); const v = new V3();
+    timed(dur, (dt, t) => { const cam = api() && api().camera(); if (!cam || !G().players.has(p.id)) return false; v.copy(p.pos); v.y += 2.4 + t * 0.6; v.project(cam);
+      if (v.z > 1) { d.style.display = 'none'; return; } d.style.display = ''; d.style.left = (v.x + 1) / 2 * innerWidth + 'px'; d.style.top = (1 - v.y) / 2 * innerHeight + 'px';
+      d.style.opacity = Math.min(1, (dur - t) * 3); d.style.transform = `translate(-50%,-50%) scale(${1 + Math.max(0, 0.3 - t) * 2})`; }, () => d.remove());
+  }
+  // a fart, synthesised (no sound file for that, mercifully): rumbling filtered noise with a wobbling pitch
+  let actx = null;
+  function fartSound(at, big) {
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      const m = me(), dist = m && at ? m.pos.distanceTo(at) : 0, vol = Math.max(0, 1 - dist / 35) * (big ? 0.9 : 0.6); if (vol <= 0) return;
+      const t0 = actx.currentTime, dur = 0.5 + Math.random() * 0.6, len = Math.floor(actx.sampleRate * dur);
+      const buf = actx.createBuffer(1, len, actx.sampleRate), d = buf.getChannelData(0); let b = 0;
+      for (let i = 0; i < len; i++) { b = (b + 0.02 * (Math.random() * 2 - 1)) / 1.02; d[i] = b * 3.5; }
+      const src = actx.createBufferSource(); src.buffer = buf;
+      const f = actx.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = 9; f.frequency.setValueAtTime(140 + Math.random() * 80, t0);
+      for (let k = 1; k < 9; k++) f.frequency.linearRampToValueAtTime(90 + Math.random() * 160, t0 + dur * k / 9);
+      const g = actx.createGain(); g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(vol, t0 + 0.03); g.gain.setValueAtTime(vol, t0 + dur * 0.7); g.gain.linearRampToValueAtTime(0, t0 + dur);
+      src.connect(f); f.connect(g); g.connect(actx.destination); src.start(t0); src.stop(t0 + dur);
+    } catch (e) { }
+  }
+  // knock the local player away from a point (if they are near it and not the source)
+  function blowBack(from, r, force, exceptId) { const m = me(); if (!m || m.id === exceptId) return false; const v = m.pos.clone().sub(from).setY(0), d = v.length(); if (d > r) return false;
+    if (d < 0.01) v.set(1, 0, 0); v.normalize(); m.vy = force * 0.4; m.airOff = Math.max(m.airOff || 0, 0.1); timed(0.5, dt => { W.move(m.pos, v.x * force * dt, v.z * force * dt, 0.4); }); return true; }
+  const behind = p => new V3(-Math.sin(p.yaw || 0), 0, -Math.cos(p.yaw || 0));
+  let potato = null;
+  Object.assign(RUN, {
+    fart(e) { players(e).forEach(p => {
+      const at = p.pos.clone().add(behind(p).multiplyScalar(0.5)).setY(p.pos.y + 0.9);
+      for (let i = 0; i < 7; i++) setTimeout(() => { const c = sprite(0x7fbf3a, 1.6 + Math.random(), 0.5); c.position.copy(at).add(new V3((Math.random() - 0.5) * 0.8, Math.random() * 0.4, (Math.random() - 0.5) * 0.8)); timed(2.2, (dt, t) => { c.position.y += dt * 0.3; c.scale.setScalar((1.6 + t) * 1.2); c.material.opacity = 0.5 * (1 - t / 2.2); }, null, c); }, i * 60);
+      fartSound(at, true); sayOver(p, 'PFFRRT', '#9fd060', 26, 1.2);
+      if (blowBack(at, 5, 10, p.id)) msg(`${p.name} just... wow. Something smells.`);
+    }); },
+    achoo(e) { players(e).forEach(p => {
+      sayOver(p, 'ACHOO!', '#e8f0ff', 32, 1.2); play('screech', p.pos, 0.35);
+      const f = p.pos.clone().add(new V3(Math.sin(p.yaw || 0), 1.6, Math.cos(p.yaw || 0))); for (let i = 0; i < 6; i++) flash(f.clone().add(new V3((Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.4, (Math.random() - 0.5) * 0.5)), 0xe8f0ff, 0.6, 0.5);
+      if (p.local) { const m = me(), b = behind(p); m.vy = 4; m.airOff = Math.max(m.airOff || 0, 0.1); timed(0.4, dt => { W.move(m.pos, b.x * 9 * dt, b.z * 9 * dt, 0.4); }); }
+    }); },
+    bonk(e, c) { players(e).forEach(p => {
+      sayOver(p, 'BONK!', '#ffd040', 44, 1.3); play('parry', p.pos, 1); play('boom', p.pos, 0.4);
+      const hammer = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.35, 0.35), new THREE.MeshStandardMaterial({ color: 0x8a5a2a, roughness: 0.7 })); hammer.position.y = 3.2;
+      follow(p, hammer, 0.35, (dt, t) => { hammer.position.y = 3.2 - t / 0.35 * 1.2; });
+      let s0 = null; post(p, 'bonk', r => { s0 = s0 || r.model.scale.clone(); r.model.scale.set(s0.x * 1.35, s0.y * 0.55, s0.z * 1.35); });
+      timed(0.9, null, () => { post(p, 'bonk'); if (s0) p.avatar.rig.model.scale.copy(s0); });
+      const stars = new THREE.Group(); for (let i = 0; i < 4; i++) stars.add(sprite(0xffe060, 0.4)); follow(p, stars, 1.6, (dt, t) => { stars.children.forEach((s, i) => { const a = t * 6 + i * 1.57; s.position.set(Math.cos(a) * 0.4, 2.0, Math.sin(a) * 0.4); }); });
+    }); if (c.mine) freezeMe(1.2); },
+    yeet(e, c) { const f = lim(e.a.f, 5, 80, 25);
+      players(e).forEach(p => sayOver(p, 'YEET', '#ff8a40', 40, 1.2));
+      if (!c.mine) return; const m = me(), a = Math.random() * 6.28, v = new V3(Math.cos(a), 0, Math.sin(a));
+      m.vy = f * 0.7; m.airOff = Math.max(m.airOff || 0, 0.1); play('boom', m.pos, 0.6);
+      timed(f / 18, dt => { W.move(m.pos, v.x * f * dt, v.z * f * dt, 0.4); HC.FX.spawn('dust', m.pos.clone()); }); },
+    slip(e, c) { players(e).forEach(p => { sayOver(p, '*slip*', '#f0e070', 26, 1.4); play('squeak', p.pos, 1); p.avatar.setPose('Death01', 1.5, { ts: 2.2 }); setTimeout(() => p.avatar.setPose('LayToIdle', 1.1, { ts: 1.4 }), 1500); });
+      if (c.mine) freezeMe(2.6); },
+    scream(e) { players(e).forEach(p => { sayOver(p, 'AAAAAAAAAA', '#ff5050', 30, 1.6); play('screech', p.pos, 1.4); play('hurt', p.pos, 1); const m = me(); if (m && m.pos.distanceTo(p.pos) < 25) G().shakeA = Math.max(G().shakeA || 0, 0.6); }); },
+    jelly(e) { const s = lim(e.a.s, 1, 120, 10);
+      players(e).forEach(p => { let s0 = null, t = 0; post(p, 'jelly', (r, dt) => { s0 = s0 || r.model.scale.clone(); t += dt; const w = Math.sin(t * 14) * 0.18; r.model.scale.set(s0.x * (1 - w * 0.6), s0.y * (1 + w), s0.z * (1 - w * 0.6)); });
+        timed(s, null, () => { post(p, 'jelly'); if (s0) p.avatar.rig.model.scale.copy(s0); }); }); },
+    moonwalk(e) { const s = lim(e.a.s, 1, 120, 15); players(e).forEach(p => p.avatar.setPose('Walk_Loop', s, { loop: true, ts: -1 })); play('jingle_win', null, 0.4); },
+    helicopter(e, c) { const s = lim(e.a.s, 1, 30, 6);
+      players(e).forEach(p => { let a = 0; post(p, 'heli', (r, dt) => { a += dt * 22; r.model.rotation.y = a; }); timed(s, null, () => { post(p, 'heli'); p.avatar.rig.model.rotation.y = 0; }); sayOver(p, 'WOP WOP WOP', '#c0e0ff', 24, 2); });
+      if (c.mine) { const m = me(), was = !!m.flying; m.flying = true; timed(s, dt => { m.pos.y += dt * 2.2; }, () => { m.flying = was; if (!was) { m.airOff = Math.max(0, m.pos.y - ground(m.pos.x, m.pos.z, m.pos.y)); m.vy = 0; } }); } },
+    clown(e) { const s = lim(e.a.s, 1, 600, 30); RUN.rainbow({ ...e, a: { s } }); RUN.bighead({ ...e, a: { mul: 1.7, s } });
+      players(e).forEach(p => { play('horn', p.pos, 1); sayOver(p, 'HONK', '#ff70c0', 34, 1.2); let dist = 0, last = p.pos.clone();
+        timed(s, () => { if (!G().players.has(p.id)) return false; dist += p.pos.distanceTo(last); last.copy(p.pos); if (dist > 4) { dist = 0; play(Math.random() < 0.3 ? 'horn' : 'squeak', p.pos, 0.6); } }); }); },
+    fakecrash(e, c) { if (!c.mine) return;
+      const ov = document.createElement('div');
+      ov.style.cssText = 'position:fixed;inset:0;z-index:60;background:rgba(255,255,255,.35);backdrop-filter:grayscale(1) blur(1px);display:flex;align-items:center;justify-content:center;font-family:Segoe UI,Arial,sans-serif;cursor:wait';
+      ov.innerHTML = '<div style="background:#fff;color:#000;width:420px;box-shadow:0 8px 30px rgba(0,0,0,.5);border:1px solid #888"><div style="background:#fff;padding:10px 14px;font-size:13px;border-bottom:1px solid #ddd">The Hollow Crown</div><div style="padding:18px 14px;font-size:15px">The Hollow Crown is not responding<br><span style="font-size:13px;color:#444">If you close the program, you might lose information.</span></div><div style="padding:10px 14px;text-align:right"><button style="margin-left:6px">Close the program</button><button style="margin-left:6px">Wait for the program to respond</button></div></div>';
+      document.body.appendChild(ov); document.exitPointerLock && document.exitPointerLock();
+      const done = () => { if (!ov.parentNode) return; ov.remove(); api().areaBanner('JUST KIDDING'); play('laugh', null, 1); };
+      ov.querySelectorAll('button').forEach(b => b.onclick = done); setTimeout(done, 4500); },
+    lava(e) { const s = lim(e.a.s, 1, 300, 30); api().areaBanner('THE FLOOR IS LAVA'); play('horn', null, 0.8);
+      const ov = document.createElement('div'); ov.style.cssText = 'position:fixed;left:0;right:0;bottom:0;height:35%;z-index:3;pointer-events:none;background:linear-gradient(transparent,rgba(255,80,0,.35))'; document.body.appendChild(ov);
+      let still = 0, warned = false;
+      timed(s, (dt, t) => { const m = me(); if (!m || m.downed) return; ov.style.opacity = 0.7 + Math.sin(t * 4) * 0.3;
+        const moving = (m.avatar.speed || 0) > 0.6 || (m.airOff || 0) > 0.05 || m.flying;
+        still = moving ? 0 : still + dt;
+        if (still > 1.2) { if (!warned) { warned = true; msg('MOVE! The floor is lava!'); } m.hp -= m.maxHp * 0.06 * dt; if (Math.random() < dt * 6) HC.FX.spawn('ember', m.pos.clone().setY(m.pos.y + 0.3)); if (m.hp <= 0) { m.hp = 0; api().goDown(); } } else warned = false;
+      }, () => { ov.remove(); msg('The floor is just floor again.'); }); },
+    hotpotato(e, c) { if (!c.host) return; const ids = [...G().players.keys()]; if (!ids.length) return;
+      send({ op: 'mc_potato', holder: ids[Math.floor(Math.random() * ids.length)], left: lim(e.a.s, 1, 120, 30), start: 1 }); },
+  });
+  // the potato: everyone draws it; the holder's machine passes it on touch; the host's clock blows it up
+  const EV = {
+    mc_potato(e) {
+      const p = G().players.get(e.holder); if (!p) return;
+      if (!potato) {
+        const grp = new THREE.Group(); const spud = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 10), new THREE.MeshStandardMaterial({ color: 0x9a6a3a, roughness: 0.9 })); spud.scale.set(1.4, 1, 1);
+        grp.add(spud, sprite(0xff6020, 1.6, 0.8)); HC.scene.add(grp);
+        potato = { grp, holder: e.holder, end: nowS() + (e.left || 30), passT: 0 };
+        api().areaBanner('HOT POTATO'); play('horn', null, 0.7);
+      } else { potato.holder = e.holder; potato.passT = nowS() + 1; }
+      if (e.left) potato.end = nowS() + e.left;
+      sayOver(p, 'HOT!', '#ff8030', 28, 1);
+      if (e.holder === Net.pid) msg('YOU have the hot potato! Touch someone to pass it!');
+    },
+    mc_potboom(e) {
+      if (!potato) return; const p = G().players.get(e.holder);
+      HC.scene.remove(potato.grp); disposeObj(potato.grp); potato = null;
+      if (p) { boom(p.pos.clone().setY(p.pos.y + 1), 0xff8030, 6); RUN.confetti({ targets: [p.id] }); msg(`The potato blew up on ${p.name}!`); if (p.local) { const m = me(); m.vy = 16; m.airOff = Math.max(m.airOff || 0, 0.1); } }
+    },
+  };
+  timed(1e9, () => {
+    if (!potato) return; const p = G().players.get(potato.holder);
+    if (!p) { if (Net.isHost()) { const ids = [...G().players.keys()]; if (ids.length) send({ op: 'mc_potato', holder: ids[0] }); } return; }
+    potato.grp.position.copy(p.pos).setY(p.pos.y + 2.6 + Math.sin(nowS() * 8) * 0.08);
+    if (potato.holder === Net.pid && nowS() > potato.passT) {
+      const o = [...G().players.values()].find(q => !q.local && q.pos.distanceTo(p.pos) < 1.8);
+      if (o) { potato.passT = nowS() + 1; send({ op: 'mc_potato', holder: o.id }); }
+    }
+    if (Net.isHost() && nowS() > potato.end && !potato.boomSent) { potato.boomSent = true; send({ op: 'mc_potboom', holder: potato.holder }); }
+  });
+
   // ---------------------------------------------------------------- hook into the command and event plumbing
   const prevAdm = X.adm;
   X.adm = function (e, c) { const f = RUN[e.op]; if (f) { try { f(e, c || {}); } catch (err) { console.error('command', e.op, err); } } else prevAdm(e, c); };
   const prevEv = X.onEvent;
   X.onEvent = function (e) {
+    if (EV[e.op]) { if (G() && G().started) try { EV[e.op](e); } catch (err) { console.error('event', e.op, err); } return; }
     if (e.op === 'mc_mine') { const p = vec(e.p); boom(p, 0xff5020, 7); if (Net.isHost()) live().forEach(en => { const d = en.pos.distanceTo(p); if (d < 4.5) hostHit(en, Math.round((en.boss ? 80 : 250) * (1 - d / 5.5)), 90, p, e.by); }); const m = me(); if (m && m.pos.distanceTo(p) < 20) G().shakeA = Math.max(G().shakeA || 0, 0.5); return; }
     if (e.op === 'mc_zap') { const a = vec(e.from), b = vec(e.to); const g = new THREE.BufferGeometry().setFromPoints([a, b]); const l = new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0x9fd8ff, transparent: true, toneMapped: false })); timed(0.15, (dt, t) => { l.material.opacity = 1 - t / 0.15; }, null, l); flash(b, 0x9fd8ff, 1.5, 0.2); play('spell', b, 0.4); return; }
     prevEv(e);
