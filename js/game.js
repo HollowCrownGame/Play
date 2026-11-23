@@ -912,6 +912,7 @@
     if (metal && e.type !== 'sentinel') A.play('hit_plate', hp, 0.5);
     if (me.avatar.style === 'axe' && !o.ranged && !metal) A.play('chop', hp, 0.45);
     if (G.onHit) try { G.onHit(e, dmg, o); } catch (x) { }                   // damage numbers, health bars (js/qol.js)
+    e.lastHit = { from: me.pos.clone(), dmg, t: performance.now(), local: true };   // your blow: the ragdoll flies away from you (js/ragdoll.js)
     const steal = (o.perk === 'leech' ? 0.06 : 0) + (me.leech || 0);
     if (steal && e.type !== 'watcher') me.hp = Math.min(me.maxHp, me.hp + dmg * steal);
     if (Net.isHost()) e.takeHit(dmg, poise, me.pos, me.id);
@@ -1109,6 +1110,7 @@
   function receiveDamage(dmg, src, kind) {
     if (!me || me.downed || me.dead || G.ended) return;
     if (me.god && kind !== 'admin') return;
+    if (src) me.lastHurt = { src: src.clone ? src.clone() : new V3(src.x, src.y, src.z), dmg, t: performance.now() };   // which way you fall (js/ragdoll.js)
     if (me.infinity && kind !== 'admin' && kind !== 'watcher') { if (HC.Extras) HC.Extras.infinityBlock(src); return; }   // Gojo's Infinity
     if (me.iframes > 0 && kind !== 'watcher' && kind !== 'admin') return;
     if (kind !== 'admin') dmg *= (me.defMul || 1) * (G.bloodMoon ? 1.4 : 1);   // the blood moon hits 40% harder

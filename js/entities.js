@@ -1023,8 +1023,16 @@
         this.stanceKey = k;
         if (this.string && this.drawW <= 0.01) { this.setString(null); if (this.nockArrow) this.nockArrow.visible = false; }
       }
-      this.leftHandOnHaft(dt, a);
-      this.gunHands(dt, a);
+      if (this.ragdoll && HC.Ragdoll) {
+        // limp (js/ragdoll.js): no hands reaching for a gun or a haft; the gun (held on a pivot, not in the hand) is put
+        // away; then the solver moves the bones - last, once the character has been placed and turned this frame
+        if (this.gunPivot) this.gunPivot.visible = false;
+        HC.Ragdoll.step(this.ragdoll, dt);
+      } else {
+        if (this.gunPivot) this.gunPivot.visible = true;
+        this.leftHandOnHaft(dt, a);
+        this.gunHands(dt, a);
+      }
       if (this.ratObj) this.animateRat(dt, a);
       // behind the wheel: both hands on the rim (10 and 2), following it as it turns
       if (a === 'drive' && this.driveGrips) {
@@ -1359,6 +1367,7 @@
     // ---------------- host only
     takeHit(dmg, poiseDmg, from, attackerId) {
       if (!this.alive) return false;
+      if (from) this.lastHit = { from: from.clone(), dmg, t: performance.now(), local: !!(this.lastHit && this.lastHit.local && performance.now() - this.lastHit.t < 100) };   // (js/ragdoll.js flings the body by this)
       if (this.type === 'watcher') { HC.Game.fx('dust', this.pos.clone().setY(this.pos.y + 1.5)); HC.Game.sound('whisper', this.pos); return false; }
       if (this.state === S.intro) return false;
       let d = dmg;
@@ -1673,14 +1682,23 @@
         case S.roar: if (fresh) r.play(set.roar || 'Spell_Simple_Enter', { loop: false, restart: true, ts: 0.6 }); break;
         default: r.move(this.speedNow, set);
       }
+      const ragOn = this.state === S.dead && this.rag;
+      if (ragOn) r.frozen = true;                                                // the ragdoll owns the bones now
       r.update(dt);
       this.root.position.copy(this.pos);
       if (this.state === S.dead) {
         this.deadT += dt;
-        if (this.deadT > 4) this.root.position.y -= (this.deadT - 4) * 0.5;
-        if (this.deadT > 7) this.root.visible = false;
+        // a ragdoll lies there a little longer (it's fun to look at), then sinks into the ground
+        if (this.rag) { if (this.deadT > 7) HC.Ragdoll.sink(this.rag, (this.deadT - 7) * 0.5); if (this.deadT > 10) this.root.visible = false; }
+        else { if (this.deadT > 4) this.root.position.y -= (this.deadT - 4) * 0.5; if (this.deadT > 7) this.root.visible = false; }
       } else if (this.type !== 'watcher') { this.deadT = 0; this.root.visible = true; }
       this.root.rotation.y = this.yaw;
+      // ragdoll: limp on death (js/ragdoll.js). Undone when the enemy comes back.
+      if (this.state === S.dead && HC.Ragdoll && this.type !== 'watcher' && this.deadT < 10.5) {
+        if (this.rag === undefined || this.rag === null) { this.root.updateMatrixWorld(true); this.rag = HC.Ragdoll.forEnemy(this) || false; }
+        if (this.rag) HC.Ragdoll.step(this.rag, dt);
+      } else if (this.rag && this.state !== S.dead) { HC.Ragdoll.stop(this.rag); this.rag = null; }
+      else if (this.rag === false && this.state !== S.dead) this.rag = null;
       // local footsteps for nearby walking enemies, timed to the animation's foot plants
       const cam = HC.debugCam;
       if (cam && HC.Audio && !c.float && this.state !== S.dead && this.speedNow > 0.2 && this.root.visible &&
@@ -1692,6 +1710,7 @@
     }
     reset() {
       if (this.type === 'watcher') return;
+      if (this.rag && HC.Ragdoll) HC.Ragdoll.stop(this.rag); this.rag = null;
       this.pos.copy(this.home); this.netPos.copy(this.home); this.hp = this.maxHp; this.target = null; this.deadT = 0; this.phase = 1; this.used.clear(); this.yaw = this.homeYaw;
       this.setState(this.boss || this.cfg.ambush ? S.hidden : S.idle);
       this.root.visible = !(this.boss || this.cfg.ambush);

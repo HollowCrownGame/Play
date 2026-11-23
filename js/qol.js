@@ -9,7 +9,7 @@
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const Q = HC.QOL = {};
   const KEY = 'hc_qol';
-  const DEF = { dmgNums: true, hpBars: true, lowHp: true, clock: false, coords: false, autorunKey: true };
+  const DEF = { dmgNums: true, hpBars: true, lowHp: true, clock: false, coords: false, autorunKey: true, killCam: true };
   let S = Object.assign({}, DEF); try { Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { } };
   Q.settings = S;
@@ -171,7 +171,7 @@
     ['Talking', [['Enter', 'Chat ( /help for commands)'], ['Up / Down', 'Earlier messages'], ['Tab (in chat)', 'Complete a command or name'], ['F8', 'Command menu']]],
     ['Extras', [['F1', 'This help'], ['F2', 'Screenshot'], ['Z X T Y U', 'Gojo: Blue, Red, Purple (hold), Domain, Infinity'], ['X Z B N', 'Traitor round: strike, lights, report, council']]],
   ];
-  const OPTS = [['dmgNums', 'Damage numbers'], ['hpBars', 'Health bars over enemies you hit or lock on to'], ['lowHp', 'Heartbeat and red edge when your health is low'], ['clock', 'Show the clock (yours and Veyr\'s)'], ['coords', 'Show your coordinates'], ['autorunKey', 'O key toggles auto-run']];
+  const OPTS = [['dmgNums', 'Damage numbers'], ['hpBars', 'Health bars over enemies you hit or lock on to'], ['lowHp', 'Heartbeat and red edge when your health is low'], ['clock', 'Show the clock (yours and Veyr\'s)'], ['coords', 'Show your coordinates'], ['autorunKey', 'O key toggles auto-run'], ['killCam', 'Slow-motion kill cam on big finishing blows']];
   function renderHelp() {
     $('qHelpBody').innerHTML = `<div class="cols">${KEYS.map(([h, rows]) => `<div><h3>${h}</h3>${rows.map(([k, d]) => `<div><span class="k">${esc(k)}</span>${esc(d)}</div>`).join('')}</div>`).join('')}</div>
       <h3>Options</h3>${OPTS.map(([k, l]) => `<label><input type="checkbox" data-q="${k}" ${S[k] ? 'checked' : ''}> ${esc(l)}</label>`).join('')}

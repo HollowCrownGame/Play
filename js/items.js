@@ -580,7 +580,7 @@ heater: { name: 'Heater Shield', kind: 'shield', model: 'heater', icon: '', abso
     document.querySelector('#trade [data-tt="in"]').textContent = `Incoming${inN ? ` (${inN})` : ''}`;
     if (ttab === 'new') {
       body.innerHTML = `<div class="row"><input id="trWho" placeholder="Player name" maxlength="14" value="${esc(partner ? partner.name : '')}"><button id="trFind">Find</button></div>
-        ${partner ? `<div class="tcols"><div><h3>You give</h3>${pickList(I.inv.filter(x => !I.adminOnly(x.b)), give, 'me')}</div><div><h3>You want from ${esc(partner.name)}</h3>${pickList(partner.items.filter(x => !I.adminOnly(x.b)), want, 'them')}</div></div>
+        ${partner ? `<div class="tcols"><div><h3>You give</h3>${pickList(I.inv, give, 'me')}</div><div><h3>You want from ${esc(partner.name)}</h3>${pickList(partner.items, want, 'them')}</div></div>
         <div class="row"><input id="trNote" placeholder="Message (optional)" maxlength="80"><button id="trSend" class="big">Send offer</button></div>` : '<p class="small">Type the name of the player you want to trade with. They don\'t need to be online: they will see your offer next time they play.</p>'}`;
       $('trFind').onclick = findPartner; $('trWho').onkeydown = e => { if (e.key === 'Enter') findPartner(); };
       body.querySelectorAll('[data-pk]').forEach(el => el.onclick = ev => {
@@ -636,6 +636,9 @@ heater: { name: 'Heater Shield', kind: 'shield', model: 'heater', icon: '', abso
     } catch (e) { giveItems.forEach(it => I.add(it, true)); tmsg('Could not send the offer (' + (e.code || e.message) + '). Your items are back.'); }
     renderTrade();
   }
+  // an item arriving through the Trading Post: a fresh key, and admin items come granted (g) so the new owner may hold
+  // and use them whether or not they are an admin - otherwise the satchel would refuse it and it would be lost
+  const traded = it => Object.assign({}, it, { k: key() }, I.adminOnly(it.b) ? { g: 1 } : {});
   async function accept(id) {
     const t = trades.find(x => x.id === id); if (!t || t.status !== 'open') return;
     // you must still hold everything they asked for
@@ -645,7 +648,7 @@ heater: { name: 'Heater Shield', kind: 'shield', model: 'heater', icon: '', abso
     try {
       await O().tradeStatus(id, 'accepted');
       (t.want || []).forEach(w => I.remove(w.k, w.n));
-      (t.give || []).forEach(it => I.add(Object.assign({}, it, { k: key() }), true));
+      (t.give || []).forEach(it => I.add(traded(it), true));
       await I.save();
       tmsg(`Trade with ${t.fromName} complete.`); HC.Audio.play('pickup', null, 0.7);
     } catch (e) { tmsg('Could not accept (' + (e.code || e.message) + ').'); }
@@ -660,7 +663,7 @@ heater: { name: 'Heater Shield', kind: 'shield', model: 'heater', icon: '', abso
         const next = t.status === 'accepted' ? 'done' : 'returned';
         await O().tradeStatus(t.id, next);
         const items = t.status === 'accepted' ? (t.want || []) : (t.give || []);
-        items.forEach(it => I.add(Object.assign({}, it, { k: key() }), true));
+        items.forEach(it => I.add(traded(it), true));
         await I.save();
         note(t.status === 'accepted' ? `${t.toName} accepted your trade.` : `Your offer to ${t.toName} was ${t.status}; your items are back.`);
       } catch (e) { t._busy = false; }
