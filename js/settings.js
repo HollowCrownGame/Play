@@ -17,15 +17,15 @@
   const KEY = 'hc_settings_v1';
   S.PRESETS = {
     // the lightest possible: tiny resolution, no lights, no textures, 30 fps cap, close view, enemies animate only up close
-    toaster: { renderScale: '0.33', viewDist: 0.3, vegetation: 'off', terrain: 'potato', bloom: false, grain: false, lights: 0, animLod: true, textures: 'flat', lighting: 'simple', particles: false, fpsCap: 30, crowd: 'near' },
-    phone: { renderScale: 'auto', viewDist: 0.6, vegetation: 'off', terrain: 'low', bloom: false, grain: false, lights: 2, animLod: true, textures: 'full', lighting: 'simple', particles: false, fpsCap: 0, crowd: 'normal' },
-    potato: { renderScale: '0.5', viewDist: 0.45, vegetation: 'off', terrain: 'potato', bloom: false, grain: false, lights: 1, animLod: true, textures: 'flat', lighting: 'simple', particles: false, fpsCap: 30, crowd: 'near' },
-    low: { renderScale: '0.7', viewDist: 0.65, vegetation: 'off', terrain: 'low', bloom: false, grain: false, lights: 3, animLod: true, textures: 'full', lighting: 'simple', particles: true, fpsCap: 0, crowd: 'normal' },
-    medium: { renderScale: 'auto', viewDist: 0.85, vegetation: 'low', terrain: 'medium', bloom: true, grain: true, lights: 6, animLod: true, textures: 'full', lighting: 'full', particles: true, fpsCap: 0, crowd: 'normal' },
-    high: { renderScale: 'auto', viewDist: 1.0, vegetation: 'high', terrain: 'high', bloom: true, grain: true, lights: 8, animLod: true, textures: 'full', lighting: 'full', particles: true, fpsCap: 0, crowd: 'far' },
-    ultra: { renderScale: '1', viewDist: 1.35, vegetation: 'high', terrain: 'high', bloom: true, grain: true, lights: 8, animLod: false, textures: 'full', lighting: 'full', particles: true, fpsCap: 0, crowd: 'far' },
+    toaster: { shadows: 'off', atmos: 'off', weather: false, renderScale: '0.33', viewDist: 0.3, vegetation: 'off', terrain: 'potato', bloom: false, grain: false, lights: 0, animLod: true, textures: 'flat', lighting: 'simple', particles: false, fpsCap: 30, crowd: 'near' },
+    phone: { shadows: 'off', atmos: 'off', weather: true, renderScale: 'auto', viewDist: 0.6, vegetation: 'off', terrain: 'low', bloom: false, grain: false, lights: 2, animLod: true, textures: 'full', lighting: 'simple', particles: false, fpsCap: 0, crowd: 'normal' },
+    potato: { shadows: 'off', atmos: 'off', weather: false, renderScale: '0.5', viewDist: 0.45, vegetation: 'off', terrain: 'potato', bloom: false, grain: false, lights: 1, animLod: true, textures: 'flat', lighting: 'simple', particles: false, fpsCap: 30, crowd: 'near' },
+    low: { shadows: 'off', atmos: 'off', weather: true, renderScale: '0.7', viewDist: 0.65, vegetation: 'off', terrain: 'low', bloom: false, grain: false, lights: 3, animLod: true, textures: 'full', lighting: 'simple', particles: true, fpsCap: 0, crowd: 'normal' },
+    medium: { shadows: 'low', atmos: 'low', weather: true, renderScale: 'auto', viewDist: 0.85, vegetation: 'low', terrain: 'medium', bloom: true, grain: true, lights: 6, animLod: true, textures: 'full', lighting: 'full', particles: true, fpsCap: 0, crowd: 'normal' },
+    high: { shadows: 'high', atmos: 'high', weather: true, renderScale: 'auto', viewDist: 1.0, vegetation: 'high', terrain: 'high', bloom: true, grain: true, lights: 8, animLod: true, textures: 'full', lighting: 'full', particles: true, fpsCap: 0, crowd: 'far' },
+    ultra: { shadows: 'high', atmos: 'high', weather: true, renderScale: '1', viewDist: 1.35, vegetation: 'high', terrain: 'high', bloom: true, grain: true, lights: 8, animLod: false, textures: 'full', lighting: 'full', particles: true, fpsCap: 0, crowd: 'far' },
   };
-  S.v = Object.assign({ preset: 'medium', showFps: false, fov: 65, sens: 1, vMaster: 0.9, vMusic: 0.55, vSfx: 1.0, look: 'cycle', brightness: 1, dayLen: 16, autoTune: true, cinematic: true }, S.PRESETS.medium);
+  S.v = Object.assign({ preset: 'medium', showFps: false, fov: 65, sens: 1, vMaster: 0.9, vMusic: 0.55, vSfx: 1.0, look: 'cycle', brightness: 1, dayLen: 16, autoTune: true, cinematic: true, flashes: true, shake: 1, uiScale: 1, subs: 'normal', uiSound: true, invertY: false }, S.PRESETS.medium);
 
   // ---- what is this device? The graphics chip (from WebGL), CPU cores, memory and screen size decide the preset.
   HC.detectDevice = function () {
@@ -64,7 +64,11 @@
   // first run: pick the preset from the hardware (it can still be changed in Settings, and auto-tune adjusts in play)
   let saved = null; try { saved = localStorage.getItem(KEY); } catch (e) { }
   if (!saved) { try { const d = HC.detectDevice(); Object.assign(S.v, S.PRESETS[d.preset]); S.v.preset = d.preset; S.v.detected = d.preset; } catch (e) { } }
-  try { Object.assign(S.v, JSON.parse(saved || '{}')); } catch (e) { }
+  try {
+    const old = JSON.parse(saved || '{}'); Object.assign(S.v, old);
+    // settings saved before shadows / mist / weather existed: take them from that player's own preset, not from Medium
+    if (saved && old.shadows === undefined) { const P = S.PRESETS[old.preset] || (old.lighting === 'simple' || !old.bloom ? S.PRESETS.low : S.PRESETS.medium); ['shadows', 'atmos', 'weather'].forEach(k => { S.v[k] = P[k]; }); }
+  } catch (e) { }
   // one-time move for phones that were saved on the old (much too blurry) Potato default
   if (matchMedia('(pointer: coarse)').matches && !/CrOS/.test(navigator.userAgent) && !S.v.phoneFix1) {
     if (saved && S.v.preset === 'potato' && !S.v.detected) { Object.assign(S.v, S.PRESETS.phone); S.v.preset = 'phone'; }
@@ -80,7 +84,7 @@
   if (HC.safeLevel) Object.assign(S.v, S.PRESETS.potato, { renderScale: '0.4', viewDist: 0.5 });
   S.save = () => { try { localStorage.setItem(KEY, JSON.stringify(S.v)); } catch (e) { } };
   // settings that only take effect when the world is (re)built
-  S.RESTART = new Set(['vegetation', 'terrain', 'bloom', 'lights', 'textures', 'lighting']);
+  S.RESTART = new Set(['shadows', 'atmos', 'vegetation', 'terrain', 'bloom', 'lights', 'textures', 'lighting']);
   S.VEG = { off: 0, low: 0.45, high: 1 };
   S.TERRAIN = { potato: 110, low: 200, medium: 280, high: 350 };
   S.CROWD = { near: 0.55, normal: 1, far: 1.4 };   // how far away enemies are drawn, animated and thinking
@@ -98,6 +102,10 @@
     ['crowd', 'Enemy detail (how far enemies are drawn and animated)', 'select', { near: 'Near only (fastest)', normal: 'Normal', far: 'Far' }],
     ['textures', 'Textures', 'select', { full: 'Full', flat: 'Off (flat colours)' }],
     ['lighting', 'Lighting', 'select', { full: 'Full (physically based)', simple: 'Simple (faster)' }],
+    ['shadows', 'Shadows', 'select', { off: 'Off', low: 'Soft (medium)', high: 'Sharp (high)' }],
+    ['atmos', 'Ambient occlusion, ground mist & light shafts', 'select', { off: 'Off', low: 'Medium', high: 'High' }],
+    ['weather', 'Weather (rain, storms, heavy mist)', 'check'],
+    ['flashes', 'Lightning flashes', 'check'],
     ['particles', 'Falling ash particles', 'check'],
     ['viewDist', 'View distance', 'range', [0.25, 1.5, 0.05]],
     ['vegetation', 'Grass & ferns', 'select', { off: 'Off', low: 'Sparse', high: 'Dense' }],
@@ -114,9 +122,24 @@
     ['vMusic', 'Music volume', 'range', [0, 1, 0.05]],
     ['vSfx', 'Effects volume', 'range', [0, 1, 0.05]],
   ];
+  // accessibility and camera
+  FIELDS.push(['shake', 'Camera shake', 'range', [0, 1.5, 0.1]], ['invertY', 'Invert vertical look', 'check'], ['uiScale', 'HUD size', 'range', [0.8, 1.5, 0.05]],
+    ['subs', 'Subtitles and messages', 'select', { normal: 'Normal', large: 'Large', boxed: 'Large, on a dark box' }], ['uiSound', 'Menu sounds', 'check']);
+  const GROUPS = {
+    'Quality': ['preset', 'autoTune', 'renderScale', 'fpsCap', 'showFps'],
+    'Light & atmosphere': ['shadows', 'atmos', 'lighting', 'lights', 'bloom', 'grain', 'cinematic', 'look', 'brightness', 'weather', 'particles'],
+    'World detail': ['viewDist', 'vegetation', 'terrain', 'textures', 'crowd', 'animLod'],
+    'Sound': ['vMaster', 'vMusic', 'vSfx', 'uiSound'],
+    'Camera & controls': ['fov', 'sens', 'invertY', 'shake'],
+    'Readability': ['uiScale', 'subs', 'flashes'],
+    'Your world': ['dayLen', 'pvp'],
+  };
   S.open = function () {
-    const box = document.getElementById('settingsBody');
-    box.innerHTML = FIELDS.map(([k, label, type, o]) => {
+    const box = document.getElementById('settingsBody'), by = new Map(FIELDS.map(f => [f[0], f])), list = [];
+    Object.entries(GROUPS).forEach(([g, ks]) => { list.push(['', g, 'head']); ks.forEach(k => { if (by.has(k)) { list.push(by.get(k)); by.delete(k); } }); });
+    by.forEach(f => list.push(f));
+    box.innerHTML = list.map(([k, label, type, o]) => {
+      if (type === 'head') return `<h3 class="shead">${label}</h3>`;
       const note = S.RESTART.has(k) && HC.Game && HC.Game.started ? ' <span class="small">(next start)</span>' : '';
       if (type === 'select') return `<label class="set"><span>${label}${note}</span><select data-k="${k}">${Object.entries(o).map(([v, t]) => `<option value="${v}" ${String(S.v[k]) === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
       if (type === 'range') return `<label class="set"><span>${label} <b data-out="${k}">${S.v[k]}</b></span><input type="range" data-k="${k}" min="${o[0]}" max="${o[1]}" step="${o[2]}" value="${S.v[k]}"></label>`;

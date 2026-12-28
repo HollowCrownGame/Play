@@ -1775,7 +1775,7 @@
       if (cam && HC.Audio && !c.float && this.state !== S.dead && this.speedNow > 0.2 && this.root.visible &&
           Math.abs(cam.position.x - this.pos.x) + Math.abs(cam.position.z - this.pos.z) < 32 && r.footPlant() === true) {
         const armor = ['knight', 'corvane', 'king', 'sentinel'].includes(this.type);
-        HC.Audio.play('step', this.pos, this.boss ? 0.9 : 0.45, { surface: this.pos.x > 1500 ? 'stone' : 'dirt', armor, rate: this.boss ? 0.7 : 1, rev: 0.3 });
+        HC.Audio.play('step', this.pos, this.boss ? 0.9 : 0.45, { surface: W.surfaceAt(this.pos.x, this.pos.z), armor, rate: this.boss ? 0.7 : 1, rev: 0.3 });
       }
       r.hitFlash(dt);
     }

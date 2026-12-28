@@ -162,6 +162,7 @@
     roll: 'Roll dice for everyone to see (/roll 20)', time: 'Your real clock and the time of day in Veyr',
     checkpoint: 'Plant a banner here: you come back to it when you fall (and when you load the game)' };
 
+  AC.FREE = FREE; AC.freeRun = {};   // js/secrets.js adds commands that everyone may use
   AC.isAdmin = () => !!AC.profile && !AC.guest && (AC.maker || AC.profile.admin) && !O.isOff(AC.profile);
   AC.role = p => (p && p.role && AC.roles[p.role]) || null;
   AC.can = (cmd, p = AC.profile, maker = AC.maker) => {
@@ -195,6 +196,7 @@
     if (text[0] === '/') return AC.run(text.slice(1));
     if (AC.profile && AC.profile.mutedUntil > Date.now()) { sys(`You are muted for ${fmtLeft(AC.profile.mutedUntil)}.`); return; }
     const t = tagOf(AC.profile) || {};
+    if (AC.onSay) try { AC.onSay(text); } catch (e) { }
     G().event({ t: 'chat', from: a.me().name, text: text.slice(0, 120), tag: t.tag || '', color: t.color || '' });
   };
 
@@ -202,8 +204,9 @@
   AC.run = async function (line) {
     const parts = line.trim().split(/\s+/), cmd = (parts.shift() || '').toLowerCase();
     if (!cmd) return;
+    if (AC.freeRun[cmd]) return AC.freeRun[cmd](parts, sys);
     if (FREE[cmd]) {
-      if (cmd === 'help') { const mine = Object.keys(CMDS).filter(c => AC.can(c)); sys('Commands: /help /players /whoami /stuck /checkpoint /coords /afk /roll /time' + (AC.guest ? '' : ' /deactivate (your own account)') + (mine.length ? ' ' + mine.map(c => '/' + c).join(' ') : '') + (mine.length ? '  (easier: open the Command menu with F8)' : '')); return; }
+      if (cmd === 'help') { const mine = Object.keys(CMDS).filter(c => AC.can(c)); sys('Commands: /help /players /whoami /stuck /checkpoint /coords /afk /roll /time /e /secrets /coin /oracle' + (AC.guest ? '' : ' /deactivate (your own account)') + (mine.length ? ' ' + mine.map(c => '/' + c).join(' ') : '') + (mine.length ? '  (easier: open the Command menu with F8)' : '')); return; }
       if (cmd === 'stuck') {
         const m = api().me(); if (!m || !G().started) return sys('Start a journey first.');
         if (m.downed || G().activeBoss) return sys('Not while fallen or in a boss fight.');

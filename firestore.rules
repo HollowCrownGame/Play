@@ -16,7 +16,7 @@ service cloud.firestore {
     function isMaker() { return signedIn() && makerUid() == uid(); }
     function hasAccount() { return signedIn() && exists(doc('users', uid())); }
     function me() { return get(doc('users', uid())).data; }
-    function active() { return hasAccount() && me().banUntil < request.time.toMillis(); }
+    function active() { return hasAccount() && me().banUntil < request.time.toMillis() && me().get('deactivated', false) == false; }
     function isAdmin() { return isMaker() || (active() && me().admin == true); }
     function roleHas(cmd) {
       return active() && me().role != '' && exists(doc('roles', me().role))
@@ -24,6 +24,21 @@ service cloud.firestore {
     }
     function can(cmd) { return isAdmin() || roleHas(cmd); }
     function changedOnly(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
+    // ---- account transfer (move an account to another device with a one-time code; see O.claimTransfer)
+    // the new device's account carries via = 'transfer:CODE'; the code's "from" is the account being moved
+    function myXfer() { return signedIn() && exists(doc('users', uid())) && get(doc('users', uid())).data.via.matches('^transfer:[A-Z0-9]{8}$'); }
+    function myXferFrom() { return get(doc('transfers', get(doc('users', uid())).data.via.split(':')[1])).data.from; }
+    function transferClaim() {
+      let d = request.resource.data;
+      let t = get(doc('transfers', d.via.split(':')[1])).data;
+      let s = get(doc('users', t.from)).data;
+      return d.via.matches('^transfer:[A-Z0-9]{8}$') && t.expires > request.time.toMillis() && exists(doc('users', t.from))
+        && s.get('deactivated', false) == false
+        && d.keys().hasOnly(['uid', 'name', 'nameLower', 'admin', 'role', 'via', 'banUntil', 'banReason', 'bannedBy', 'mutedUntil', 'created'])
+        && d.uid == uid() && d.name == s.get('name', '') && d.nameLower == s.get('nameLower', '') && d.admin == s.get('admin', false)
+        && d.role == s.get('role', '') && d.banUntil == s.get('banUntil', 0) && d.banReason == s.get('banReason', '')
+        && d.bannedBy == s.get('bannedBy', '') && d.mutedUntil == s.get('mutedUntil', 0) && d.created == s.get('created', '');
+    }
 
     // ---------------------------------------------------------------- the Maker seat (one time, forever)
     match /meta/maker {
@@ -31,7 +46,10 @@ service cloud.firestore {
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly(['uid', 'at'])
         && request.resource.data.uid == uid();
-      allow update, delete, list: if false;
+      // the Maker seat follows the Maker's account to a new device
+      allow update: if myXfer() && resource.data.uid == myXferFrom() && request.resource.data.uid == uid()
+        && request.resource.data.keys().hasOnly(['uid', 'at']);
+      allow delete, list: if false;
     }
 
     // ---------------------------------------------------------------- accounts
@@ -77,7 +95,8 @@ service cloud.firestore {
     }
     function adminEdit() {
       return isAdmin() && resource.data.uid != makerUid()
-        && changedOnly(['role', 'admin', 'banUntil', 'banReason', 'bannedBy', 'mutedUntil'])
+        && changedOnly(['role', 'admin', 'banUntil', 'banReason', 'bannedBy', 'mutedUntil', 'deactivated', 'deactivatedBy'])
+        && request.resource.data.get('deactivated', false) is bool
         // only the Maker can grant/remove admin or punish another admin
         && (isMaker() || (request.resource.data.admin == resource.data.admin && (resource.data.admin == false || changedOnly(['role']))));
     }
@@ -88,15 +107,24 @@ service cloud.firestore {
         (can('unmute') && changedOnly(['mutedUntil']) && d.mutedUntil == 0) ||
         (can('tempban') && changedOnly(['banUntil', 'banReason', 'bannedBy']) && d.banUntil > request.time.toMillis() && d.banUntil < 9000000000000000) ||
         (can('ban') && changedOnly(['banUntil', 'banReason', 'bannedBy']) && d.banUntil > request.time.toMillis()) ||
-        (can('unban') && changedOnly(['banUntil', 'banReason', 'bannedBy']) && d.banUntil == 0)
+        (can('unban') && changedOnly(['banUntil', 'banReason', 'bannedBy']) && d.banUntil == 0) ||
+        (can('deactivate') && changedOnly(['deactivated', 'deactivatedBy']) && d.deactivated == true) ||
+        (can('reactivate') && changedOnly(['deactivated', 'deactivatedBy']) && d.deactivated == false)
       );
+    }
+    // anyone (but the Maker) can switch their own account off; only an admin / reactivate role can switch it back on
+    function selfDeactivate() {
+      let d = request.resource.data;
+      return changedOnly(['deactivated', 'deactivatedBy']) && d.deactivated == true && d.deactivatedBy == 'self' && uid() != makerUid();
     }
     match /users/{u} {
       allow get: if signedIn();
       allow list: if isAdmin();
-      allow create: if signedIn() && u == uid() && validNew() && (makerClaim() || codeClaim());
-      allow update: if (signedIn() && u == uid() && (nameOnce() || codeUpgrade() || makerUpgrade())) || adminEdit() || modEdit();
-      allow delete: if isAdmin() && resource.data.uid != makerUid();
+      allow create: if signedIn() && u == uid() && ((validNew() && (makerClaim() || codeClaim())) || transferClaim());
+      allow update: if (signedIn() && u == uid() && (nameOnce() || codeUpgrade() || makerUpgrade() || selfDeactivate())) || adminEdit() || modEdit();
+      allow delete: if (isAdmin() && resource.data.uid != makerUid())
+        || (signedIn() && u == uid() && u != makerUid())          // replacing this device's own account with a transferred one
+        || (myXfer() && myXferFrom() == u);                       // the old device's account, once it has moved here
     }
 
     // ---------------------------------------------------------------- unique usernames (lower-case)
@@ -104,7 +132,22 @@ service cloud.firestore {
       allow get: if signedIn();
       allow create: if signedIn() && request.resource.data.keys().hasOnly(['uid'])
         && request.resource.data.uid == uid() && getAfter(doc('users', uid())).data.nameLower == n;
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() || (signedIn() && resource.data.uid == uid());
+      // a transferred account takes its name with it
+      allow update: if signedIn() && request.resource.data.keys().hasOnly(['uid']) && request.resource.data.uid == uid()
+        && getAfter(doc('users', uid())).data.nameLower == n
+        && getAfter(doc('users', uid())).data.via.matches('^transfer:[A-Z0-9]{8}$')
+        && resource.data.uid == get(doc('transfers', getAfter(doc('users', uid())).data.via.split(':')[1])).data.from;
+      allow list: if false;
+    }
+
+    // ---------------------------------------------------------------- account transfer codes (one use, up to 7 days)
+    match /transfers/{code} {
+      allow get: if signedIn();
+      allow create: if active() && code.matches('^[A-Z0-9]{8}$') && request.resource.data.from == uid()
+        && request.resource.data.keys().hasOnly(['from', 'at', 'expires'])
+        && request.resource.data.expires <= request.time.toMillis() + 604860000;     // the creator picks 5 minutes .. 7 days
+      allow delete: if signedIn() && (resource.data.from == uid() || (myXfer() && get(doc('users', uid())).data.via == 'transfer:' + code));
       allow update, list: if false;
     }
 
@@ -132,6 +175,33 @@ service cloud.firestore {
       allow get: if signedIn();
       allow list: if isAdmin();
       allow write: if (active() && u == uid()) || isAdmin();
+      allow delete: if myXfer() && myXferFrom() == u;               // the old device's satchel, once copied across
+    }
+
+    // ---------------------------------------------------------------- public worlds (listed by their host)
+    match /lobbies/{code} {
+      allow read: if signedIn();
+      allow create, update: if active() && request.resource.data.host == uid() && code.matches('^[A-Z0-9]{5}$')
+        && (resource == null || resource.data.host == uid() || resource.data.at < request.time.toMillis() - 60000)
+        && request.resource.data.players is int && request.resource.data.players <= 8;
+      allow delete: if signedIn() && (resource.data.host == uid() || isAdmin());
+    }
+
+    // ---------------------------------------------------------------- who is online, and where
+    match /presence/{u} {
+      allow read: if signedIn();
+      allow write: if active() && u == uid();
+      allow delete: if signedIn() && (u == uid() || isAdmin());
+    }
+
+    // ---------------------------------------------------------------- commands across worlds
+    // only someone allowed to use that command can send it; only the target can read and delete it
+    match /rcmds/{id} {
+      allow create: if active() && request.resource.data.from == uid() && request.resource.data.op is string
+        && can(request.resource.data.op) && request.resource.data.to is string;
+      allow get, list: if signedIn() && (resource.data.to == uid() || resource.data.from == uid() || isAdmin());
+      allow delete: if signedIn() && (resource.data.to == uid() || isAdmin());
+      allow update: if false;
     }
 
     // ---------------------------------------------------------------- the Trading Post

@@ -457,6 +457,8 @@
     if (e.op === 'mc_zap') { const a = vec(e.from), b = vec(e.to); const g = new THREE.BufferGeometry().setFromPoints([a, b]); const l = new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0x9fd8ff, transparent: true, toneMapped: false })); timed(0.15, (dt, t) => { l.material.opacity = 1 - t / 0.15; }, null, l); flash(b, 0x9fd8ff, 1.5, 0.2); play('spell', b, 0.4); return; }
     prevEv(e);
   };
+  // shared with js/secrets.js
+  X.kit = { RUN, EV, FILT, timed, sprite, flash, ring, boom, sayOver, players, follow, post, screenFx, sky, front, disposeObj, hostHit, push, live, freezeMe, dye, undye, addM, send, lim, num, sel, sec, P, WD, ground };
   // the frame loop for timed effects
   let last = performance.now();
   (function loop() {

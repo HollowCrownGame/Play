@@ -3,6 +3,12 @@
 (function () {
   const W = HC.World = {};
   const V3 = THREE.Vector3;
+  // shared by the world's shaders and js/gfx.js
+  HC.Gfx_NOISE = `
+    float hc_h(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+    float hc_n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(hc_h(i), hc_h(i + vec2(1,0)), f.x), mix(hc_h(i + vec2(0,1)), hc_h(i + vec2(1,1)), f.x), f.y); }
+  `;
 
   // ------------------------------------------------------------ noise
   function hash(x, y) {
@@ -140,6 +146,12 @@
     bellArena: 'Foot of the Bell Tower', below: "The King's Below", kingArena: 'The Seat of the Seal',
   };
   W.areaName = z => W.AREAS[z] || '';
+  // what is underfoot, for footsteps
+  W.surfaceAt = function (x, z) {
+    if (x > 1500 || Math.hypot(x - W.CITADEL.x, z - W.CITADEL.z) < 62 || Math.hypot(x - W.CHURCH.x, z - W.CHURCH.z) < 11) return 'stone';
+    if (pathDist(x, z) < 2.4) return 'gravel';
+    return x < -150 || fbm(x * 0.045, z * 0.045) > -0.12 ? 'grass' : 'dirt';
+  };
   W.isUnder = z => ['catacombs', 'brotherArena', 'nave', 'bellArena', 'below', 'kingArena', 'dungeon'].includes(z);
 
   // ------------------------------------------------------------ textures
@@ -284,18 +296,25 @@
     if (tint !== undefined) mat.color.set(tint);
     mat.map = null;
     mat.onBeforeCompile = sh => {
-      sh.uniforms.tpC = { value: t.c }; sh.uniforms.tpS = { value: scale };
+      sh.uniforms.tpC = { value: t.c }; sh.uniforms.tpS = { value: scale }; sh.uniforms.tpNn = { value: t.n };
       sh.vertexShader = 'varying vec3 vTpPos; varying vec3 vTpN;\n' + sh.vertexShader.replace('#include <worldpos_vertex>',
         `#include <worldpos_vertex>
-        vec4 tpP = vec4(transformed, 1.0);
+        vec4 tpP = vec4(transformed, 1.0); vec3 tpNo = objectNormal;
         #ifdef USE_INSTANCING
-          tpP = instanceMatrix * tpP;
+          tpP = instanceMatrix * tpP; tpNo = mat3(instanceMatrix) * tpNo;
         #endif
-        vTpPos = (modelMatrix * tpP).xyz; vTpN = normalize(mat3(modelMatrix) * objectNormal);`);
-      sh.fragmentShader = 'uniform sampler2D tpC; uniform float tpS; varying vec3 vTpPos; varying vec3 vTpN;\n' + sh.fragmentShader.replace('#include <map_fragment>',
+        vTpPos = (modelMatrix * tpP).xyz; vTpN = normalize(mat3(modelMatrix) * tpNo);`);
+      sh.fragmentShader = 'uniform sampler2D tpC, tpNn; uniform float tpS; varying vec3 vTpPos; varying vec3 vTpN;\n' + HC.Gfx_NOISE + sh.fragmentShader.replace('#include <map_fragment>',
         `vec3 tpB = pow(abs(vTpN), vec3(4.0)); tpB /= (tpB.x + tpB.y + tpB.z);
         vec3 tpCol = texture2D(tpC, vTpPos.zy * tpS).rgb * tpB.x + texture2D(tpC, vTpPos.xz * tpS).rgb * tpB.y + texture2D(tpC, vTpPos.xy * tpS).rgb * tpB.z;
-        diffuseColor.rgb *= tpCol * 1.6;`);
+        // weathering: big soft stains, and long streaks where rain has run down the walls
+        float tpA = vTpPos.x * 0.8 + vTpPos.z * 0.8, tpStain = hc_n(vTpPos.xz * 0.21 + vTpPos.y * 0.17), tpRun = hc_n(vec2(tpA * 2.3, vTpPos.y * 0.16)) * (1.0 - tpB.y);
+        diffuseColor.rgb *= tpCol * 1.6 * (0.62 + 0.62 * tpStain) * (1.0 - 0.38 * smoothstep(0.45, 0.85, tpRun));`)
+        .replace('#include <normal_fragment_maps>', `
+        vec3 tpW = normalize(vTpN), tpSg = sign(tpW);
+        vec3 nx = texture2D(tpNn, vTpPos.zy * tpS).xyz * 2.0 - 1.0, ny = texture2D(tpNn, vTpPos.xz * tpS).xyz * 2.0 - 1.0, nz = texture2D(tpNn, vTpPos.xy * tpS).xyz * 2.0 - 1.0;
+        nx = vec3(nx.xy * 1.25 + tpW.zy, abs(nx.z) * tpW.x); ny = vec3(ny.xy * 1.25 + tpW.xz, abs(ny.z) * tpW.y); nz = vec3(nz.xy * 1.25 + tpW.xy, abs(nz.z) * tpW.z);
+        normal = normalize((viewMatrix * vec4(normalize(nx.zyx * tpB.x + ny.xzy * tpB.y + nz.xyz * tpB.z), 0.0)).xyz);`);
     };
     mat.needsUpdate = true;
     return mat;
@@ -307,8 +326,26 @@
     [/WindowGlass/, m => { m.emissive = new THREE.Color(0xff9a40); m.emissiveIntensity = 1.4; m.color.setRGB(0.3, 0.2, 0.1); }],
     [/Bark/, m => m.color.setRGB(0.55, 0.52, 0.5)], [/Leaves_Pine/, m => m.color.setRGB(0.45, 0.5, 0.45)],
     [/Leaves_TwistedTree/, m => m.color.setRGB(0.55, 0.32, 0.3)], [/^Leaves$|Leaves_NormalTree/, m => m.color.setRGB(0.45, 0.5, 0.42)],
+    [/gothic_statue/, m => { m.color.setRGB(0.42, 0.47, 0.46); m.metalness = 0.25; m.metalnessMap = null; }],
     [/^Grass/, m => m.color.setRGB(0.45, 0.48, 0.36)], [/^Rocks/, m => m.color.setRGB(0.55, 0.55, 0.55)],
   ];
+  // branches, ferns and bushes move with the wind (js/gfx.js drives the clock and the wind's strength)
+  W.foliage = { t: { value: 0 }, w: { value: 1 } };
+  function sway(m, amt) {
+    m.userData.keepShader = true;
+    m.onBeforeCompile = sh => {
+      sh.uniforms.fvT = W.foliage.t; sh.uniforms.fvW = W.foliage.w; sh.uniforms.fvA = { value: amt };
+      sh.vertexShader = 'uniform float fvT, fvW, fvA;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+        #ifdef USE_INSTANCING
+          vec2 fvP = instanceMatrix[3].xz;
+        #else
+          vec2 fvP = modelMatrix[3].xz;
+        #endif
+        float fvH = clamp(position.y * 0.16, 0.02, 1.2), fvS = sin(fvT * 0.9 + fvP.x * 0.13 + fvP.y * 0.11) + 0.5 * sin(fvT * 2.1 + fvP.x);
+        transformed.xz += vec2(0.8, 0.5) * fvS * fvH * fvH * fvA * fvW;
+        transformed += 0.022 * fvA * fvW * vec3(sin(fvT * 3.1 + position.y * 3.0 + position.x * 5.0), sin(fvT * 2.7 + position.x * 4.0), cos(fvT * 3.4 + position.z * 5.0));`);
+    };
+  }
   const ASSET_TINT = { bush: 0x3a4a30, grass: 0x58603e };
   function dressMaterials(root, asset) {
     root.traverse(o => {
@@ -320,7 +357,7 @@
         const n = m.name || '';
         if (/Glow/.test(n)) { m.toneMapped = false; return; }
         const g = GRADE.find(([re]) => re.test(n));
-        if (g) { g[1](m); if (ASSET_TINT[asset]) m.color.set(ASSET_TINT[asset]); if (m.map && /Leaves|Grass/.test(n)) { m.alphaTest = 0.5; m.side = THREE.DoubleSide; } return; }
+        if (g) { g[1](m); if (ASSET_TINT[asset]) m.color.set(ASSET_TINT[asset]); if (m.map && /Leaves|Grass/.test(n)) { m.alphaTest = 0.5; m.side = THREE.DoubleSide; sway(m, /^(fern|bush|grass)$/.test(asset) ? 1.6 : 0.16); } return; }
         if (/^MI_|Superhero|Regular|Ranger|Peasant/.test(n)) return;   // character materials are tinted per character
         if (/^Car_/.test(n)) return;                                   // the Corolla keeps its factory finish
         if (/^stone|^slate/.test(n) && /church|cathedral|castle|gatehouse|keep|watchtower|arch|pillar|well|shrine|sarcophagus|wall/.test(asset)) {
@@ -518,6 +555,30 @@
     if (d > 600) { p.x *= 600 / d; p.z *= 600 / d; }
   }
 
+  // plinths, cornices, wall piers and ceiling ribs: the underground reads as built halls, not as boxes
+  function trimDungeon(d, H, mat) {
+    const open = (x, z) => x >= 0 && z >= 0 && x < d.GW && z < d.GH && d.grid[z * d.GW + x];
+    const low = [], top = [], pier = [], rib = [];
+    for (let z = 0; z < d.GH; z++) for (let x = 0; x < d.GW; x++) {
+      if (!open(x, z)) continue;
+      const p = W.cellPos(d.key, x, z);
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        if (open(x + dx, z + dz)) continue;
+        const ry = dx ? Math.PI / 2 : 0;
+        low.push([p.x + dx * 0.93, 0.21, p.z + dz * 0.93, ry]); top.push([p.x + dx * 0.9, d.ceil - 0.2, p.z + dz * 0.9, ry]);
+        if ((dx ? z : x) % 4 === 0) pier.push([p.x + dx * 0.88, H / 2, p.z + dz * 0.88, ry]);
+      }
+      if (z % 4 === 0) rib.push([p.x, d.ceil - 0.24, p.z, 0]);
+    }
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion();
+    [[low, 2.04, 0.42, 0.16], [top, 2.04, 0.4, 0.22], [pier, 0.62, H, 0.26], [rib, 2.02, 0.5, 0.5]].forEach(([l, w, h, t]) => {
+      if (!l.length) return;
+      const im = new THREE.InstancedMesh(new THREE.BoxGeometry(w, h, t), mat, l.length);
+      l.forEach(([x, y, z, ry], i) => { q.setFromAxisAngle(new V3(0, 1, 0), ry); m4.compose(new V3(x, y, z), q, new V3(1, 1, 1)); im.setMatrixAt(i, m4); });
+      im.frustumCulled = false; if (l === rib) im.userData.noCast = true; W.scene.add(im); (W.dungeonTrim = W.dungeonTrim || []).push(im); W.extraMeshes.push(im);
+    });
+  }
+
   // ------------------------------------------------------------ underground places (cell grids)
   const CELL = 2;
   W.DUNGEONS = {
@@ -563,7 +624,9 @@
 
   // ------------------------------------------------------------ light sources (pooled by the game)
   W.lightSources = [];
-  W.addLight = (pos, color, intensity, dist, flicker = 0) => { const s = { pos: pos.clone(), color: new THREE.Color(color), intensity, dist, flicker }; W.lightSources.push(s); return s; };
+  W.addLight = (pos, color, intensity, dist, flicker = 0) => { const s = { pos: pos.clone(), color: new THREE.Color(color), intensity, dist, flicker };
+    if (flicker >= 0.35) s.fire = flicker >= 0.4 ? { x: pos.x, y: pos.y - 0.42, z: pos.z, s: 0.62 } : { x: pos.x, y: pos.y - 0.82, z: pos.z, s: 0.78 };   // a real flame stands here (js/gfx.js)
+    W.lightSources.push(s); return s; };
 
   // ------------------------------------------------------------ build
   W.build = function (scene) {
@@ -584,6 +647,7 @@
     buildCitadel();
     buildCrater();
     buildForestAndWilds();
+    dressVillage();
     buildDistant(scene);
     Object.values(W.DUNGEONS).forEach(buildDungeon);
     dressCatacombs(); dressCathedral(); dressBelow();
@@ -593,31 +657,52 @@
   function buildSky(scene) {
     W.skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false,
-      uniforms: { sunDir: { value: new V3(0.15, 0.32, -0.94).normalize() }, horizon: { value: new THREE.Color(0x1d2027) }, zenith: { value: new THREE.Color(0x030305) }, t: { value: 0 }, day: { value: 0 }, blood: { value: 0 } },
+      uniforms: { sunDir: { value: new V3(0.15, 0.32, -0.94).normalize() }, horizon: { value: new THREE.Color(0x1d2027) }, zenith: { value: new THREE.Color(0x030305) }, t: { value: 0 }, day: { value: 0 }, blood: { value: 0 }, flash: { value: 0 }, cloud: { value: 0.35 }, eye: { value: 0 } },
       vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      // night: the eclipse (black disc, burning corona, stars); day: a pale sun behind grey haze; blood: a red moon
-      fragmentShader: `uniform vec3 sunDir, horizon, zenith; uniform float t, day, blood; varying vec3 vDir;
-        float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233))) * 43758.5453); }
+      // night: the eclipse (a black disc in a pearly corona with long uneven streamers), torn clouds lit from behind, stars;
+      // day: a pale sun behind grey cloud; blood: a red moon
+      fragmentShader: `uniform vec3 sunDir, horizon, zenith; uniform float t, day, blood, flash, cloud, eye; varying vec3 vDir; ${HC.Gfx_NOISE}
+        float fb(vec2 p){ float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * hc_n(p); p = p * 2.03 + vec2(17.3, 9.1); a *= 0.5; } return s; }
         void main(){
           vec3 d = normalize(vDir); float up = clamp(d.y * 1.6, 0.0, 1.0);
-          vec3 sky = mix(horizon, zenith, pow(up, 0.6));
-          float a = acos(clamp(dot(d, sunDir), -1.0, 1.0)), disc = 0.06;
-          float corona = exp(-(a - disc) * 24.0) * step(disc, a);
-          float rays = 0.6 + 0.4 * sin(atan(d.x - sunDir.x, d.y - sunDir.y) * 18.0 + t * 0.05);
-          vec3 cc = mix(vec3(1.0, 0.86, 0.62), vec3(1.0, 0.16, 0.08), blood);
-          vec3 ecl = sky + cc * corona * 1.6 * rays + mix(vec3(0.55, 0.42, 0.3), vec3(0.6, 0.08, 0.04), blood) * exp(-a * 3.5) * 0.35 * step(disc, a);
-          ecl *= step(disc, a) * 0.99 + 0.01;
-          ecl += vec3(0.35, 0.02, 0.01) * blood * (1.0 - step(disc, a));          // the moon itself glows faintly red
-          vec2 sp = floor(d.xz / (d.y + 0.2) * 220.0);
-          ecl += vec3(0.6) * step(0.9975, h(sp)) * up;
-          vec3 sun = sky + vec3(1.0, 0.96, 0.88) * (smoothstep(disc * 0.9, disc * 0.55, a) * 2.4 + exp(-a * 5.0) * 0.45);
-          gl_FragColor = vec4(mix(ecl, sun, day), 1.0);
+          vec3 sky = mix(horizon, zenith, pow(up, 0.55));
+          float a = acos(clamp(dot(d, sunDir), -1.0, 1.0)); const float R = 0.058;
+          vec3 ux = normalize(cross(vec3(0.0, 1.0, 0.0), sunDir)), uy = cross(sunDir, ux); vec2 q = vec2(dot(d, ux), dot(d, uy)), dir = q / max(1e-4, length(q));
+          // clouds: two torn layers sliding over each other
+          vec2 cp = d.xz / (d.y + 0.16); float c1 = fb(cp * 0.75 + vec2(t * 0.0045, t * 0.002)), c2 = fb(cp * 1.9 + vec2(-t * 0.003, t * 0.006) + c1 * 1.3);
+          float cov = smoothstep(0.66 - 0.36 * cloud, 0.98 - 0.30 * cloud, c1 * 0.68 + c2 * 0.46) * smoothstep(0.015, 0.16, d.y);
+          // corona
+          float o = max(0.0, a - R) / R, out1 = smoothstep(R * 0.985, R * 1.02, a);
+          float st = hc_n(dir * 2.3 + 4.0) * 0.55 + hc_n(dir * 6.5 + 9.0) * 0.3 + hc_n(dir * 17.0 + vec2(t * 0.01, 2.0)) * 0.15; st = pow(st, 1.7) * 2.6;
+          float corona = exp(-o * 6.0) * 1.0 + exp(-o * (2.4 / (0.30 + st))) * 0.42 * st + exp(-o * 0.7) * 0.035;
+          float ring = exp(-abs(a - R) * 520.0) * (1.1 + 2.6 * pow(max(0.0, dot(dir, normalize(vec2(0.62, 0.78)))), 60.0) + 0.7 * hc_n(dir * 9.0));
+          vec3 cIn = mix(vec3(1.0, 0.93, 0.82), vec3(1.0, 0.30, 0.18), blood), cOut = mix(vec3(0.95, 0.56, 0.27), vec3(0.75, 0.05, 0.03), blood);
+          vec3 ecl = sky + (mix(cOut, cIn, exp(-o * 2.2)) * corona * 1.15 + cIn * ring) * out1 + cOut * exp(-a * 3.6) * 0.045;
+          ecl *= mix(0.012, 1.0, out1); ecl += vec3(0.30, 0.02, 0.01) * blood * (1.0 - out1);
+          // stars: three sizes, a slow twinkle, thicker along a faint river
+          vec2 sp = d.xz / (d.y + 0.35) * 95.0, si = floor(sp); float h = hc_h(si), river = exp(-pow((d.x * 0.7 + d.z * 0.35 - d.y * 0.4 + 0.12) * 3.0, 2.0));
+          vec2 sj = vec2(hc_h(si + 3.1), hc_h(si + 7.7)) * 0.6 + 0.2; float star = smoothstep(0.16 + 0.12 * fract(h * 91.0), 0.0, length(fract(sp) - sj)) * step(0.982 - river * 0.035, h);
+          ecl += (vec3(0.75, 0.82, 1.0) * star * (0.35 + 0.65 * fract(h * 57.0)) * (0.75 + 0.25 * sin(t * (0.6 + 2.0 * fract(h * 31.0)) + h * 60.0)) + vec3(0.016, 0.020, 0.034) * river * (0.5 + c1)) * up * out1 * (1.0 - blood * 0.6);
+          // clouds hide the stars and catch the corona on their edges
+          vec3 lit = sky * 1.25 + cOut * exp(-a * 3.0) * 0.17 * (1.25 - c2) + cIn * exp(-a * 9.0) * 0.30 * (1.0 - cov * 0.6);
+          ecl = mix(ecl, lit, cov * 0.86 * mix(0.06, 1.0, smoothstep(R * 0.98, R * 3.2, a)));
+          // there is something behind the moon, and it can open
+          if (eye > 0.001 && a < R) {
+            vec2 k = q / sin(R); float lid = eye * 0.62 * (1.0 - k.x * k.x * 0.95), in1 = smoothstep(0.0, 0.05, lid - abs(k.y)), rr = length(k * vec2(1.0, 0.92)), an = atan(k.y, k.x);
+            vec3 ir = mix(vec3(1.5, 0.42, 0.06), vec3(0.45, 0.03, 0.01), smoothstep(0.12, 0.44, rr)) * (0.55 + 0.75 * hc_n(vec2(an * 9.0, rr * 7.0)));
+            vec3 ball = mix(ir, vec3(0.30, 0.17, 0.13) * (1.0 - rr * 0.6), smoothstep(0.42, 0.47, rr)); ball *= smoothstep(0.045, 0.10, length(vec2(k.x * (2.6 - eye), k.y * 0.34)));
+            ecl = mix(ecl, ball * 0.9, in1 * (1.0 - day));
+          }
+          vec3 sun = mix(sky, sky * 0.80 + 0.05, cov) + vec3(1.0, 0.96, 0.88) * (smoothstep(R * 0.95, R * 0.6, a) * 2.0 * (1.0 - cov * 0.7) + exp(-a * 5.0) * 0.42);
+          vec3 col = mix(ecl, sun, day) + vec3(0.55, 0.62, 0.85) * flash * (0.25 + cov * c2 * 1.5) * smoothstep(-0.1, 0.25, d.y);
+          gl_FragColor = vec4(mix(horizon, col, smoothstep(-0.04, 0.10, d.y)), 1.0);
         }`,
     });
     W.sky = new THREE.Mesh(new THREE.SphereGeometry(900, 32, 16), W.skyMat);
     W.sky.renderOrder = -10; scene.add(W.sky);
   }
 
+  W.groundU = { wet: { value: 0 }, snow: { value: 0 } };   // 0..1: how rain-soaked the ground is
   function buildTerrain(scene) {
     const geo = new THREE.PlaneGeometry(TS, TS, TSEG, TSEG); geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position, n = pos.count;
@@ -660,14 +745,23 @@
     else if (A && B && Cc) {
       mat.onBeforeCompile = sh => {
         Object.assign(sh.uniforms, { tA: { value: A.c }, tB: { value: B.c }, tC: { value: Cc.c }, nA: { value: A.n }, nB: { value: B.n }, nC: { value: Cc.n } });
-        sh.vertexShader = 'attribute vec3 splat; varying vec3 vSplat; varying vec2 vWxz;\n' + sh.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\n vSplat = splat; vWxz = position.xz;');
-        sh.fragmentShader = 'uniform sampler2D tA, tB, tC, nA, nB, nC; varying vec3 vSplat; varying vec2 vWxz;\n' + sh.fragmentShader
-          .replace('#include <map_fragment>', `vec2 tuv = vWxz * 0.22; vec2 tuv2 = vWxz * 0.031;
-            vec3 tcol = texture2D(tA, tuv).rgb * vSplat.x + texture2D(tB, tuv).rgb * vSplat.y + texture2D(tC, tuv * 0.8).rgb * vSplat.z;
-            tcol *= 0.75 + 0.5 * texture2D(tB, tuv2).g;   // large-scale variation hides tiling
-            diffuseColor.rgb *= tcol * 2.2;`)
-          .replace('#include <normal_fragment_maps>', THREE.ShaderChunk.normal_fragment_maps.replace('texture2D( normalMap, vUv )',
-            '(texture2D(nA, tuv) * vSplat.x + texture2D(nB, tuv) * vSplat.y + texture2D(nC, tuv * 0.8) * vSplat.z)'));
+        sh.uniforms.wet = W.groundU.wet; sh.uniforms.snowy = W.groundU.snow;
+        sh.vertexShader = 'attribute vec3 splat; varying vec3 vSplat; varying vec2 vWxz; varying float vWn;\n' + sh.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\n vSplat = splat; vWxz = position.xz; vWn = normal.y;');
+        sh.fragmentShader = 'uniform sampler2D tA, tB, tC, nA, nB, nC; uniform float wet, snowy; varying vec3 vSplat; varying vec2 vWxz; varying float vWn;\n' + HC.Gfx_NOISE + sh.fragmentShader
+          .replace('#include <map_fragment>', `vec2 tuv = vWxz * 0.24, tuR = vec2(vWxz.y, -vWxz.x) * 0.071 + 3.7;
+            float big = hc_n(vWxz * 0.035), mid = hc_n(vWxz * 0.31), brk = smoothstep(0.35, 0.65, hc_n(vWxz * 0.11 + 5.0));
+            vec3 cA = mix(texture2D(tA, tuv).rgb, texture2D(tA, tuR).rgb, brk), cB = mix(texture2D(tB, tuv).rgb, texture2D(tB, tuR).rgb, brk), cC = mix(texture2D(tC, tuv * 0.8).rgb, texture2D(tC, tuR).rgb, brk * 0.7);
+            // blend by height: stones stand proud of the mud instead of cross-fading with it
+            vec3 bw = vSplat * (0.25 + vec3(cA.g, cB.g, cC.g) * 1.6) + 0.001; float bm = max(bw.x, max(bw.y, bw.z)); bw = max(bw - bm * 0.62, 0.0); bw /= bw.x + bw.y + bw.z;
+            vec3 tcol = cA * bw.x + cB * bw.y + cC * bw.z;
+            float damp = smoothstep(0.52, 0.80, hc_n(vWxz * 0.085 + 11.0) * 0.7 + mid * 0.3) * (0.55 + 0.45 * bw.y) + wet * 0.55;   // dark, damp earth in the hollows
+            damp = clamp(damp * smoothstep(0.55, 0.95, vWn), 0.0, 1.0);
+            tcol *= (0.55 + 0.9 * big) * (0.8 + 0.4 * mid); tcol = mix(tcol, tcol * vec3(0.72, 0.86, 0.60), smoothstep(0.5, 0.8, hc_n(vWxz * 0.17 + 20.0)) * bw.x * 0.7);
+            tcol = mix(vec3(dot(tcol, vec3(0.33))), tcol, 0.72); diffuseColor.rgb *= tcol * vec3(0.64, 0.655, 0.68) * mix(1.0, 0.50, damp);
+            float sn = snowy * smoothstep(0.62, 0.90, vWn) * smoothstep(1.02 - snowy, 1.35 - snowy, hc_n(vWxz * 0.13) * 0.55 + mid * 0.30 + tcol.g * 0.5 + 0.12); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.36, 0.40, 0.47) * (0.85 + 0.25 * mid), sn); damp *= 1.0 - sn;`)
+          .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(0.97, 0.66, damp * (0.6 + 0.4 * mid));')
+          .replace('#include <normal_fragment_maps>', `vec3 gn = mix(texture2D(nA, tuv).xyz, texture2D(nA, tuR).xyz, brk) * bw.x + mix(texture2D(nB, tuv).xyz, texture2D(nB, tuR).xyz, brk) * bw.y + texture2D(nC, tuv * 0.8).xyz * bw.z;
+            gn = gn * 2.0 - 1.0; gn.xy *= mix(1.15, 0.6, damp); normal = perturbNormal2Arb(-vViewPosition, normal, gn, faceDirection);`);
       };
     }
     mat.userData.keepShader = true;
@@ -817,6 +911,20 @@
     W.place('wagon', 60, 16, 1.2); W.addBox(60, 16, 1.0, 2.0, 1.2);
   }
 
+  // the edges of the village have gone wild: dead trees, brambles and fallen stone between the houses
+  function dressVillage() {
+    let sd = 90210; const R = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
+    const dead = [[], [], []], bush = [], rock = [[], [], []], fern = [];
+    const spot = (r0, r1, clear, pad) => { for (let k = 0; k < 30; k++) { const a = R() * 6.283, r = r0 + R() * (r1 - r0), x = Math.cos(a) * r, z = 5 + Math.sin(a) * r; if (pathDist(x, z) > clear && !W.blocked(x, z, pad)) return [x, z]; } return null; };
+    for (let i = 0; i < 26; i++) { const p = spot(26, 86, 5, 2.4); if (!p) continue; const s = 0.8 + R() * 0.75; dead[i % 3].push({ x: p[0], z: p[1], ry: R() * 6.28, rz: (R() - 0.5) * 0.14, s, sink: 0.2 }); W.addCircle(p[0], p[1], 0.3 * s + 0.12); }
+    for (let i = 0; i < 60; i++) { const p = spot(18, 86, 3.4, 0.9); if (p) bush.push({ x: p[0], z: p[1], ry: R() * 6.28, s: 0.35 + R() * 0.6, sink: 0.12 }); }
+    for (let i = 0; i < 46; i++) { const p = spot(16, 86, 3, 0.8); if (p) rock[i % 3].push({ x: p[0], z: p[1], ry: R() * 6.28, s: 0.1 + R() * 0.24, sink: 0.05 }); }
+    for (let i = 0; i < 90; i++) { const p = spot(14, 86, 2.8, 0.7); if (p) fern.push({ x: p[0], z: p[1], ry: R() * 6.28, s: 0.4 + R() * 0.5, sink: 0.05 }); }
+    dead.forEach((l, i) => { if (l.length) W.instance('deadtree' + (i + 1), l, 120, 50); });
+    rock.forEach((l, i) => { if (l.length) W.instance('rockm' + (i + 1), l, 90, 50); });
+    W.instance('bush', bush, 70, 50); if (W.vegMul) W.instance('fern', fern, 55, 50);
+  }
+
   function buildCitadel() {
     const C = W.CITADEL, y = W.CIT_H;
     // ring of walls and towers around the courtyard; gap in the south for the gatehouse
@@ -954,16 +1062,20 @@
   }
 
   function buildDistant(scene) {
-    // far silhouette of the citadel, only while you are far away from it
-    const silMat = new THREE.MeshBasicMaterial({ color: 0x0b0c10, fog: false }), winMat = new THREE.MeshBasicMaterial({ color: 0xff8c3a, fog: false, toneMapped: false });
+    // the Ashen Citadel on its hill, seen from all over Veyr: a dark shape the colour of deep fog, windows still burning
+    const silMat = W.silMat = new THREE.MeshBasicMaterial({ color: 0x0b0c10, fog: false }), winMat = new THREE.MeshBasicMaterial({ color: 0xff8c3a, fog: false, toneMapped: false });
     const g = new THREE.Group();
-    [['keep', 0, -38, 1], ['castle_tower', -50, 0, 1], ['castle_tower', 50, 0, 1], ['castle_tower', -30, 40, 1], ['castle_tower', 30, 40, 1], ['gatehouse', 0, 50, 1]].forEach(([n, x, z, s]) => {
-      const t = W.clone(n); t.traverse(o => { if (o.isMesh) o.material = /Glow/.test(o.material.name) ? winMat : silMat; });
-      t.position.set(x, 0, z); t.scale.setScalar(s); g.add(t);
+    const parts = [['keep', 0, -38, 1.25], ['gatehouse', 0, 50, 1]];
+    for (let i = 0; i < 6; i++) { const a = (i + 0.5) / 6 * Math.PI * 2 + 0.26; parts.push(['castle_tower', Math.sin(a) * 52, Math.cos(a) * 52, 1 + (i % 3) * 0.14]); }
+    for (let i = 0; i < 22; i++) { const a = (i + 0.5) / 22 * Math.PI * 2; parts.push(['castle_wall', Math.sin(a) * 52, Math.cos(a) * 52, 1.08, a]); }
+    parts.forEach(([n, x, z, s, ry]) => {
+      const t = W.clone(n); t.traverse(o => { if (o.isMesh) { o.material = /Glow/.test(o.material.name) ? winMat : silMat; } });
+      t.position.set(x, 0, z); t.rotation.y = ry || 0; t.scale.setScalar(s); g.add(t);
     });
-    const hill = new THREE.Mesh(new THREE.CylinderGeometry(70, 260, 90, 12), silMat); hill.position.set(0, -45, 0); g.add(hill);
-    const ridge = new THREE.Mesh(new THREE.BoxGeometry(900, 60, 40), silMat); ridge.position.set(0, -48, 60); g.add(ridge);
-    g.traverse(o => { if (o.isMesh) o.renderOrder = -5; });
+    const hill = new THREE.Mesh(new THREE.CylinderGeometry(66, 420, 130, 28, 4), silMat), hp = hill.geometry.attributes.position;
+    for (let i = 0; i < hp.count; i++) { const y = hp.getY(i), k = 1 + fbm(hp.getX(i) * 0.02 + 3, hp.getZ(i) * 0.02 + y * 0.01) * (y < 60 ? 0.35 : 0.05); hp.setX(i, hp.getX(i) * k); hp.setZ(i, hp.getZ(i) * k); }
+    hill.position.set(0, -65, 0); g.add(hill);
+    g.traverse(o => { if (o.isMesh) { o.renderOrder = -5; o.frustumCulled = false; o.userData.gfx = true; } });
     W.citadelSil = g; scene.add(g);
   }
 
@@ -980,19 +1092,20 @@
       if (adj) walls.push([x, z]);
     }
     const H = d.ceil + 0.3;
-    const wallMat = W.triplanar(new THREE.MeshStandardMaterial({ map: W.tex.brick, normalMap: W.tex.brickN, roughness: 0.92 }), d.key === 'cathedral' ? 'blocks' : 'brick', 0.45, d.key === 'cathedral' ? 0x8a8680 : 0x6a6662);
+    const wallMat = W.triplanar(new THREE.MeshStandardMaterial({ roughness: 0.9 }), d.key === 'cathedral' ? 'blocks' : d.key === 'catacombs' ? 'rockwall' : 'brick', d.key === 'cathedral' ? 0.34 : 0.26, d.key === 'cathedral' ? 0x8a8680 : d.key === 'catacombs' ? 0x8a837a : 0x6a625e);
     const im = new THREE.InstancedMesh(new THREE.BoxGeometry(CELL, H, CELL), wallMat, walls.length), m4 = new THREE.Matrix4();
     walls.forEach(([x, z], i) => { const p = W.cellPos(d.key, x, z, H / 2); m4.makeTranslation(p.x, p.y, p.z); im.setMatrixAt(i, m4); });
-    W.scene.add(im);
+    W.scene.add(im); W.extraMeshes = W.extraMeshes || []; W.extraMeshes.push(im);
+    trimDungeon(d, H, wallMat);
     const fx = d.DX + d.GW * CELL / 2, fz = d.DZ + d.GH * CELL / 2;
-    const floorTex = W.tex.floor.clone(); floorTex.needsUpdate = true; floorTex.repeat.set(d.GW / 2, d.GH / 2);
-    const floorN = W.tex.floorN.clone(); floorN.needsUpdate = true; floorN.repeat.set(d.GW / 2, d.GH / 2);
+    // (the floor used a clone of a texture that was still loading, which left every dungeon floor black)
     const cob = pbr('cobble');
-    let fmap = floorTex, fnrm = floorN;
-    if (cob) { fmap = cob.c.clone(); fnrm = cob.n.clone(); [fmap, fnrm].forEach(t => { t.needsUpdate = true; t.repeat.set(d.GW / 1.5, d.GH / 1.5); }); }
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(d.GW * CELL, d.GH * CELL), new THREE.MeshStandardMaterial({ map: fmap, normalMap: fnrm, color: 0x8a8580, roughness: 0.85 }));
-    floor.rotation.x = -Math.PI / 2; floor.position.set(fx, 0, fz); W.scene.add(floor);
-    const ceil = new THREE.Mesh(new THREE.PlaneGeometry(d.GW * CELL, d.GH * CELL), new THREE.MeshStandardMaterial({ color: 0x0c0b0a, roughness: 1 }));
+    const floorMat = cob ? W.triplanar(new THREE.MeshStandardMaterial({ roughness: d.key === 'cathedral' ? 0.42 : 0.72 }), 'cobble', d.key === 'cathedral' ? 0.3 : 0.36, d.key === 'cathedral' ? 0x4e545c : d.key === 'below' ? 0x4a4040 : 0x544d45)
+      : new THREE.MeshStandardMaterial({ map: W.tex.floor, normalMap: W.tex.floorN, color: 0x8a8580, roughness: 0.85 });
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(d.GW * CELL, d.GH * CELL, d.GW >> 1, d.GH >> 1), floorMat);
+    floor.rotation.x = -Math.PI / 2; floor.position.set(fx, 0, fz); W.scene.add(floor); floor.userData.noCast = true; W.extraMeshes.push(floor);
+    const ceil = new THREE.Mesh(new THREE.PlaneGeometry(d.GW * CELL, d.GH * CELL), W.triplanar(new THREE.MeshStandardMaterial({ roughness: 1 }), d.key === 'cathedral' ? 'blocks' : 'rockwall', 0.32, 0x4a4642));
+    ceil.userData.noCast = true; W.extraMeshes.push(ceil);
     ceil.rotation.x = Math.PI / 2; ceil.position.set(fx, d.ceil, fz); W.scene.add(ceil);
     const sh = Object.values(W.SHRINES).find(s => s.dungeon === d.key);
     if (sh) { sh.pos = W.cellPos(d.key, sh.cell[0], sh.cell[1]); W.place('shrine', sh.pos.x, sh.pos.z, 0, 1, 0, 0); W.addCircle(sh.pos.x, sh.pos.z, 1.0); W.addLight(sh.pos.clone().setY(1.2), 0xff6a20, 3, 14, 0.35); }
@@ -1086,7 +1199,12 @@
     W.sky.position.copy(camPos);
     const dc = Math.hypot(camPos.x - W.CITADEL.x, camPos.z - W.CITADEL.z);
     W.citadelSil.visible = camPos.x < 1500 && dc > 260;
-    if (W.citadelSil.visible) { const dir = new V3(W.CITADEL.x - camPos.x, 0, W.CITADEL.z - camPos.z).normalize(); W.citadelSil.position.set(camPos.x + dir.x * 330, Math.min(camPos.y, 10) + 4, camPos.z + dir.z * 330); W.citadelSil.rotation.y = Math.atan2(-dir.x, -dir.z); }
+    if (W.citadelSil.visible) {
+      // drawn 330 m away and scaled so it sits exactly where the real castle is, a little larger than life
+      const dir = new V3(W.CITADEL.x - camPos.x, 0, W.CITADEL.z - camPos.z).normalize(), D = Math.min(dc, 330), k = D / dc * 1.35;
+      W.citadelSil.scale.setScalar(k); W.citadelSil.position.set(camPos.x + dir.x * D, camPos.y + (W.CIT_H - camPos.y) * D / dc + 5, camPos.z + dir.z * D);
+      W.silMat.color.copy(W.skyMat.uniforms.horizon.value).multiplyScalar(0.42);
+    }
     W.tex.water.offset.set(t * 0.004, t * 0.006);
     if (W.waterStd) { W.tex.waterN.offset.set(t * 0.006, t * 0.004); W.waterStd.normalScale.set(0.17 + Math.sin(t * 0.4) * 0.03, 0.17); }
     // only the water you can actually see renders its reflection
@@ -1097,6 +1215,7 @@
     });
     streamChunks(camPos);
     cullPlaced(camPos);
+    (W.extraMeshes || []).forEach(m => { m.visible = camPos.x > 1500; });
     const a = W.ash.geometry.attributes.position, arr = a.array;
     if (W.ash.visible) for (let i = 0; i < arr.length; i += 3) {
       arr[i + 1] -= dt * (0.4 + (i % 7) * 0.05); arr[i] += Math.sin(t * 0.5 + i) * dt * 0.3;

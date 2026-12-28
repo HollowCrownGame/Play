@@ -82,6 +82,7 @@
     camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.1, 1500);
     hemi = new THREE.HemisphereLight(0x59617a, 0x1a1612, 0.5); scene.add(hemi);
     moon = new THREE.DirectionalLight(0x9aa4c0, 0.45); moon.position.set(30, 60, -80); scene.add(moon);
+    HC.Gfx.init(renderer, scene, moon);
     // cinematic: a cold rim light from the far side of the moon, so figures separate from the dark as silhouettes
     G.rim = new THREE.DirectionalLight(0x7088b8, 0); G.rim.position.set(-40, 25, 80); scene.add(G.rim);
     scene.add(new THREE.AmbientLight(0x202024, 0.25));
@@ -93,29 +94,39 @@
       const rt = new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: renderer.capabilities.isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType });
       composer = new THREE.EffectComposer(renderer, rt);
       composer.addPass(new THREE.RenderPass(scene, camera));
-      composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.75, 0.55, 0.85));
+      HC.Gfx.attach(composer, camera);                         // occlusion, ground mist, light shafts (js/gfx.js)
+      composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.5, 0.6, 0.9));
       finalPass = new THREE.ShaderPass({
-        uniforms: { tDiffuse: { value: null }, time: { value: 0 }, dmg: { value: 0 }, exposure: { value: 1.15 }, desat: { value: 0.22 }, grain: { value: SV().grain ? 1 : 0 }, cine: { value: SV().cinematic !== false ? 1 : 0 } },
+        uniforms: { tDiffuse: { value: null }, res: { value: new THREE.Vector2(innerWidth, innerHeight) }, time: { value: 0 }, dmg: { value: 0 }, exposure: { value: 1.15 }, desat: { value: 0.1 }, grain: { value: SV().grain ? 1 : 0 }, cine: { value: SV().cinematic !== false ? 1 : 0 }, warm: { value: 0 } },
         vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-        fragmentShader: `uniform sampler2D tDiffuse; uniform float time, dmg, exposure, desat, grain, cine; varying vec2 vUv;
+        fragmentShader: `uniform sampler2D tDiffuse; uniform vec2 res; uniform float time, dmg, exposure, desat, grain, cine, warm; varying vec2 vUv;
           vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0); }
           float rnd(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)) + time) * 43758.5453); }
+          float L(vec3 c){ float l = dot(c, vec3(0.299,0.587,0.114)); return l / (0.25 + l); }
+          // edge smoothing (the picture is drawn off-screen, where the browser's own antialiasing never reaches)
+          vec3 smoothEdge(vec2 u){
+            vec2 e = 1.0 / res; vec3 m = texture2D(tDiffuse, u).rgb;
+            float nw = L(texture2D(tDiffuse, u - e).rgb), ne = L(texture2D(tDiffuse, u + vec2(e.x, -e.y)).rgb), sw = L(texture2D(tDiffuse, u + vec2(-e.x, e.y)).rgb), se = L(texture2D(tDiffuse, u + e).rgb), c = L(m);
+            float lo = min(c, min(min(nw, ne), min(sw, se))), hi = max(c, max(max(nw, ne), max(sw, se)));
+            if (hi - lo < max(0.03, hi * 0.11)) return m;
+            vec2 d = vec2(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se)); float r = max((nw + ne + sw + se) * 0.03, 0.008), k = 1.0 / (min(abs(d.x), abs(d.y)) + r);
+            d = clamp(d * k, -8.0, 8.0) * e;
+            vec3 a = 0.5 * (texture2D(tDiffuse, u + d * -0.1667).rgb + texture2D(tDiffuse, u + d * 0.1667).rgb);
+            vec3 b = a * 0.5 + 0.25 * (texture2D(tDiffuse, u - d * 0.5).rgb + texture2D(tDiffuse, u + d * 0.5).rgb);
+            float lb = L(b); return lb < lo || lb > hi ? a : b;
+          }
           void main(){
-            // cinematic: a touch of lens fringing toward the frame edges (red and blue split apart radially)
-            vec2 dc = vUv - 0.5; vec2 ca = dc * dot(dc, dc) * 0.012 * cine;
-            vec3 src = vec3(texture2D(tDiffuse, vUv + ca).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv - ca).b);
-            vec3 c = aces(src * exposure);
-            float l = dot(c, vec3(0.299,0.587,0.114)); c = mix(c, vec3(l) * vec3(1.02,1.0,0.96), desat);
+            vec3 c = aces(smoothEdge(vUv) * exposure);
+            float l = dot(c, vec3(0.299,0.587,0.114)); c = mix(c, vec3(l), desat);
             c = pow(c, vec3(1.0/2.2));
-            // film grade: cool teal shadows, warm highlights, a gentle S-curve for contrast, lifted black floor
+            // film grade: steel-blue shadows, ember highlights, a firm S-curve and a true black
             float lg = dot(c, vec3(0.299,0.587,0.114));
-            vec3 graded = c * mix(vec3(0.9, 1.0, 1.07), vec3(1.07, 1.0, 0.9), smoothstep(0.08, 0.7, lg));
-            graded = mix(graded, graded * graded * (3.0 - 2.0 * graded), 0.35);
-            graded = graded * 0.97 + 0.018;
-            c = mix(c, clamp(graded, 0.0, 1.0), cine);
-            vec2 d = vUv - 0.5; float v = smoothstep(0.85, 0.25, length(d * vec2(1.1, 1.0)));
-            c *= mix(mix(0.75, 0.35, grain), 1.0, v); c = mix(c, vec3(0.45,0.0,0.0), dmg * (1.0 - v) * 0.9);
-            c += (rnd(vUv * 731.0) - 0.5) * 0.045 * grain;
+            vec3 graded = c * mix(vec3(0.92, 0.99, 1.07), vec3(1.07, 1.0, 0.89), smoothstep(0.10, 0.62, lg));
+            graded = mix(graded, graded * graded * (3.0 - 2.0 * graded), 0.42);
+            c = mix(c, clamp(graded * 1.06, 0.0, 1.0), cine);
+            vec2 d = vUv - 0.5; float v = smoothstep(0.92, 0.28, length(d * vec2(1.05, 1.0)));
+            c *= mix(mix(0.8, 0.42, grain), 1.0, v); c = mix(c, vec3(0.42,0.01,0.0), dmg * (1.0 - v) * 0.9);
+            c += (rnd(vUv * 731.0) - 0.5) * (0.004 + 0.026 * grain * (1.0 - lg));
             gl_FragColor = vec4(c, 1.0);
           }`,
       });
@@ -128,7 +139,8 @@
     const bar = 'position:fixed;left:0;right:0;height:0;background:#000;pointer-events:none;transition:height .7s cubic-bezier(.4,0,.2,1);z-index:1;';
     G.lbTop = cineEl('cineBarTop', bar + 'top:0;'); G.lbBot = cineEl('cineBarBot', bar + 'bottom:0;');
     G.vigEl = cineEl('cineVig', 'position:fixed;inset:0;pointer-events:none;z-index:1;background:radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(0,0,0,.28) 80%, rgba(0,0,0,.6) 100%);display:none;');
-    addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); if (composer) composer.setSize(innerWidth, innerHeight); });
+    addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); setScale(DR.scale); });
+    setScale(DR.scale);
   }
 
   // ================================================================ title / lobby
@@ -155,7 +167,7 @@
     if (G.started && Net.mode === 'host' && !!v.pvp !== !!G.pvp) { G.pvp = !!v.pvp; message(G.pvp ? 'PvP is ON in your world.' : 'PvP is off in your world.'); if (G.isPublic) listPublic(); }
     if (W.ash) W.ash.visible = v.particles !== false;
     show('fps', !!v.showFps && G.started);
-    if (renderer && v.renderScale !== 'auto') { DR.scale = parseFloat(v.renderScale); renderer.setPixelRatio(DR.scale); renderer.setSize(innerWidth, innerHeight); if (composer) composer.setSize(innerWidth, innerHeight); }
+    if (renderer && v.renderScale !== 'auto') { setScale(parseFloat(v.renderScale)); }
   };
   try { $('inName').value = localStorage.getItem('hc_name') || ''; } catch (e) { }
   if (HC.lastCrash) $('netStatus').textContent = `Last time the game stopped loading at: ${HC.lastCrash.stage}. ` +
@@ -231,7 +243,7 @@
         HC.crumb('building the world');
         W.build(scene);
         HC.crumb('lighting the world');
-        W.makeEnv(renderer);
+        HC.Gfx.buildWorld();
         HC.FX.init(scene);
         HC.crumb('placing enemies and characters');
         spawnEnemies(); setupBosses(); buildInteractables(); buildNPCs(); buildMap();
@@ -392,7 +404,7 @@
     b.root.visible = true;
     const inFight = B.inside(me) || me.pos.distanceTo(b.pos) < 40;
     if (inFight) G.cine = { t: 0, dur: 5.5, boss: b };
-    A.play('roar', b.pos, 1.2, { delay: 2.5 });
+    A.play('stinger', null, 0.8); A.play('roar', b.pos, 1.2, { delay: 2.5 });
     $('bossTitle').querySelector('small').textContent = b.cfg.title; $('bossTitle').querySelector('h2').textContent = b.cfg.name.toUpperCase();
     setTimeout(() => { show('bossTitle', false); void $('bossTitle').offsetWidth; show('bossTitle'); setTimeout(() => show('bossTitle', false), 5200); }, inFight ? 1600 : 0);
     A.bossMusic(true, 1);
@@ -697,7 +709,7 @@
     // captured: mouse looks freely. Not captured (browser refused): drag with a button held to look.
     if (!locked && !(G.lockFailed && e.buttons)) return;
     me.camYaw -= e.movementX * 0.0024 * opt.sens;
-    me.camPitch = Math.max(-1.0, Math.min(1.1, me.camPitch + e.movementY * 0.0022 * opt.sens));
+    me.camPitch = Math.max(-1.0, Math.min(1.1, me.camPitch + e.movementY * 0.0022 * opt.sens * (SV().invertY ? -1 : 1)));
   });
   document.addEventListener('pointerlockerror', () => {
     if (!G.started) return;
@@ -1461,7 +1473,7 @@
     if (choice === 'crown' && G.players.size > 1) paras[0] = `${esc(by)} lifts the crown. ` + paras[0];
     if (me.knowName) paras.push(HC.SECRET_ENDING_LINE);
     if (me.toys.size === 5) paras.push(HC.TOYS_ENDING_LINE);
-    A.bossMusic(false);
+    A.ending(choice);
     if (choice === 'destroy') { W.skyMat.uniforms.horizon.value.set(0x8a6a50); W.skyMat.uniforms.zenith.value.set(0x2a3a5a); }
     $('fade').classList.add('on');
     setTimeout(() => {
@@ -1478,7 +1490,7 @@
     if (!G.app) { const ap = new HC.Rig('watcher'); ap.root.visible = false; scene.add(ap.root); ap.play('Idle_Loop', { at: 0.3 }); ap.update(0.01); ap.frozen = true; G.app = { rig: ap, on: false }; }
     const a = me.camYaw + (Math.random() - 0.5) * 0.9, r = dist || 48 + Math.random() * 22, x = me.pos.x + Math.sin(a) * r, z = me.pos.z + Math.cos(a) * r;
     if (Math.hypot(x, z) >= 590 || W.heightAt(x, z) <= W.waterAt(x, z)) return false;
-    G.app.rig.root.position.set(x, W.heightAt(x, z), z); G.app.rig.root.visible = true; G.app.on = true; G.app.life = 30;
+    G.app.rig.root.position.set(x, W.heightAt(x, z), z); G.app.rig.root.visible = true; G.app.on = true; G.app.seen = false; G.app.life = 30;
     return true;
   };
   // an arrow found it
@@ -1499,6 +1511,10 @@
       const d = app.rig.root.position.distanceTo(me.pos); app.life -= dt;
       if (d < 36 || app.life <= 0) { app.on = false; app.rig.root.visible = false; if (d < 36) A.play('whisper', app.rig.root.position, 0.6); }
       app.rig.root.rotation.y = Math.atan2(me.pos.x - app.rig.root.position.x, me.pos.z - app.rig.root.position.z);
+      if (app.on && !app.seen) {
+        const q = app.rig.root.position.clone().setY(app.rig.root.position.y + 1.6).project(camera);
+        if (q.z < 1 && Math.abs(q.x) < 0.75 && Math.abs(q.y) < 0.8 && d < 75) { app.seen = true; A.play('riser', null, 0.4); }
+      }
     } else if (outside && (H.appT -= dt) <= 0) {
       H.appT = 45 + Math.random() * 60;
       G.spawnApparition();
@@ -1630,19 +1646,23 @@
 
   // ================================================================ main loop
   let last = 0; const zoneShown = {};
-  const ENV = {
-    village: { fog: 0x15171c, d: 0.02, hemi: 0.5, moon: 0.45 }, wilds: { fog: 0x16181d, d: 0.017, hemi: 0.5, moon: 0.45 },
-    forest: { fog: 0x0d100e, d: 0.032, hemi: 0.3, moon: 0.22 }, crater: { fog: 0x10141a, d: 0.022, hemi: 0.38, moon: 0.3 },
-    citadel: { fog: 0x1a1614, d: 0.016, hemi: 0.45, moon: 0.5 },
-    catacombs: { fog: 0x040302, d: 0.055, hemi: 0.035, moon: 0 }, brotherArena: { fog: 0x03040a, d: 0.035, hemi: 0.06, moon: 0 },
-    nave: { fog: 0x05070a, d: 0.035, hemi: 0.07, moon: 0 }, bellArena: { fog: 0x06080c, d: 0.025, hemi: 0.1, moon: 0 },
-    below: { fog: 0x040302, d: 0.05, hemi: 0.035, moon: 0 }, kingArena: { fog: 0x0a0302, d: 0.028, hemi: 0.09, moon: 0 },
+  const ENV = {   // more moonlight and less flat fill than a plain night, so shapes and shadows read
+    village: { fog: 0x141a25, d: 0.0165, hemi: 0.34, moon: 0.95 }, wilds: { fog: 0x141922, d: 0.0145, hemi: 0.34, moon: 0.95 },
+    forest: { fog: 0x0d1314, d: 0.027, hemi: 0.28, moon: 0.75 }, crater: { fog: 0x12171d, d: 0.018, hemi: 0.32, moon: 0.95 },
+    citadel: { fog: 0x1a1717, d: 0.013, hemi: 0.32, moon: 1.0 },
+    catacombs: { fog: 0x070504, d: 0.042, hemi: 0.11, moon: 0.2 }, brotherArena: { fog: 0x060912, d: 0.03, hemi: 0.15, moon: 0.34 },
+    nave: { fog: 0x0a0e13, d: 0.027, hemi: 0.17, moon: 0.38 }, bellArena: { fog: 0x0b1016, d: 0.022, hemi: 0.18, moon: 0.4 },
+    below: { fog: 0x090403, d: 0.038, hemi: 0.11, moon: 0.2 }, kingArena: { fog: 0x120403, d: 0.024, hemi: 0.15, moon: 0.34 },
   };
   const AMB = { village: 'village', wilds: 'village', forest: 'forest', crater: 'forest', citadel: 'village', catacombs: 'dungeon', nave: 'dungeon', below: 'dungeon', brotherArena: 'arena', bellArena: 'arena', kingArena: 'arena' };
   const tmpC = new THREE.Color();
   // dynamic resolution: keep ~45+ fps on modest GPUs by scaling the render resolution
   const DR = { scale: Math.min(window.devicePixelRatio, 1.25), acc: 0, n: 0 };
   const FPS = { acc: 0, n: 0 };
+  function setScale(s) {
+    DR.scale = s; renderer.setPixelRatio(s); renderer.setSize(innerWidth, innerHeight);
+    if (composer) { composer._pixelRatio = s; composer.setSize(innerWidth, innerHeight); finalPass.uniforms.res.value.set(innerWidth * s, innerHeight * s); }
+  }
   function dynRes(rawDt) {
     FPS.acc += rawDt; FPS.n++;
     if (FPS.acc > 0.5) { if (SV().showFps) $('fps').textContent = `${Math.round(FPS.n / FPS.acc)} fps · ${Math.round(DR.scale * 100)}%`; FPS.acc = 0; FPS.n = 0; }
@@ -1657,8 +1677,7 @@
     if (avg > 1 / 40 && s > bottom) s = Math.max(bottom, s - 0.1);
     else if (avg < 1 / 55 && s < top) s = Math.min(top, s + 0.1);
     if (Math.abs(s - DR.scale) > 0.01) {
-      DR.scale = s; renderer.setPixelRatio(s); renderer.setSize(innerWidth, innerHeight);
-      if (composer) { composer.setPixelRatio ? composer.setPixelRatio(s) : 0; composer.setSize(innerWidth, innerHeight); }
+      setScale(s);
     }
   }
   // ---- auto-optimize: when the game keeps stuttering, lower one setting at a time (saved for next time too)
@@ -1675,17 +1694,20 @@
     AT.bad = 0; AT.cool = 8;
     const v = SV(), said = what => { HC.Settings.save(); message(`Auto-optimize: ${what} to keep the game smooth (${Math.round(fps)} fps). Change it any time in Settings.`); };
     // 1. resolution
-    if (v.renderScale === 'auto') { const m = Math.max(0.3, (G.drMin || Math.min(DR.scale, 0.55)) - 0.1); if (m < (G.drMin || 1) - 0.01 && DR.scale > 0.31) { G.drMin = m; DR.scale = Math.max(m, DR.scale - 0.15); renderer.setPixelRatio(DR.scale); renderer.setSize(innerWidth, innerHeight); if (composer) composer.setSize(innerWidth, innerHeight); return said('lowered the resolution'); } }
-    else { const i = RS_STEPS.indexOf(String(v.renderScale)); if (i >= 0 && i < RS_STEPS.length - 2) { v.renderScale = RS_STEPS[i + 1]; v.preset = 'custom'; DR.scale = parseFloat(v.renderScale); renderer.setPixelRatio(DR.scale); renderer.setSize(innerWidth, innerHeight); if (composer) composer.setSize(innerWidth, innerHeight); return said(`lowered the resolution to ${Math.round(DR.scale * 100)}%`); } }
+    if (v.renderScale === 'auto') { const m = Math.max(0.3, (G.drMin || Math.min(DR.scale, 0.55)) - 0.1); if (m < (G.drMin || 1) - 0.01 && DR.scale > 0.31) { G.drMin = m; setScale(Math.max(m, DR.scale - 0.15)); return said('lowered the resolution'); } }
+    else { const i = RS_STEPS.indexOf(String(v.renderScale)); if (i >= 0 && i < RS_STEPS.length - 2) { v.renderScale = RS_STEPS[i + 1]; v.preset = 'custom'; setScale(parseFloat(v.renderScale)); return said(`lowered the resolution to ${Math.round(DR.scale * 100)}%`); } }
     // 2. falling ash
     if (v.particles !== false) { v.particles = false; v.preset = 'custom'; if (W.ash) W.ash.visible = false; return said('turned off the falling ash'); }
     // 3. view distance
     if ((v.viewDist || 1) > 0.35) { v.viewDist = Math.max(0.3, +(v.viewDist - 0.15).toFixed(2)); v.preset = 'custom'; W.viewMul = v.viewDist; return said('shortened the view distance'); }
     // 4. enemy detail
     if (v.crowd !== 'near') { v.crowd = v.crowd === 'far' ? 'normal' : 'near'; v.preset = 'custom'; return said('reduced far-away enemy detail'); }
+    // 4b. mist & occlusion, then shadows
+    if (HC.Gfx.pass && HC.Gfx.pass.enabled) { HC.Gfx.pass.enabled = false; v.atmos = 'off'; v.preset = 'custom'; return said('turned off ambient occlusion and ground mist'); }
+    if (HC.Gfx.shadows && moon.castShadow) { moon.castShadow = false; HC.Gfx.shadows = false; v.shadows = 'off'; v.preset = 'custom'; return said('turned off shadows'); }
     // 5. glow / post effects
     if (composer) {
-      composer = null; finalPass = null; v.bloom = false; v.grain = false; v.preset = 'custom';
+      composer = null; finalPass = null; HC.Gfx.pass = null; v.bloom = false; v.grain = false; v.preset = 'custom';
       renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.outputEncoding = THREE.sRGBEncoding;
       scene.traverse(o => { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { m.needsUpdate = true; }); });
       return said('turned off glow effects');
@@ -1722,7 +1744,7 @@
     G.frozenFrame = false;
     const raw = (now - last) / 1000;
     if (raw > 0 && raw < 0.5) dynRes(raw);
-    let dt = Math.min(0.05, (now - last) / 1000); last = now;
+    let dt = Math.max(0, Math.min(0.05, (now - last) / 1000)); last = now;   // (never negative: the first frame's clock can lie before the load finished, which flashed the screen red)
     if (G.hitstop > 0) { G.hitstop -= dt; dt *= 0.15; }
     dt *= G.timeScale || 1;
     G.t += dt; update(dt);
@@ -1779,7 +1801,7 @@
     horror(dt);
     camUpdate(dt);
     W.update(dt, G.t, camera.position, camera);
-    envUpdate(dt); lightsUpdate();
+    envUpdate(dt); lightsUpdate(); HC.Gfx.tick(dt, G.t, camera, me);
     const f = new V3(); camera.getWorldDirection(f); A.setListener(camera.position, f); A.update(dt, me.pos);
     hud(dt); interactPrompt(); netTick(dt);
     HC.TOYS.forEach(t => {
@@ -1898,7 +1920,7 @@
     me.yaw = car.yaw; me.vel.copy(car.pos).sub(before).divideScalar(Math.max(dt, 1e-3));
     me.avatar.speed = 0; me.avatar.air = false; me.look = me.camYaw;
     me.zone = W.zoneAt(me.pos.x, me.pos.z);
-    A.setAmbience(AMB[me.zone] || 'village');
+    A.setAmbience(AMB[me.zone] || 'village', me.zone);
     // engine: revs climb through four gears
     const v = Math.abs(car.vF), gear = v < 8 ? 0 : v < 16 ? 1 : v < 26 ? 2 : 3, lo = [0, 8, 16, 26][gear], hi = [8, 16, 26, 45][gear];
     A.engine({ on: true, rpm: 0.15 + 0.85 * (v - lo) / (hi - lo), load: Math.abs(inp.throttle), slip: car.slip, vol: 1 });
@@ -2006,8 +2028,8 @@
       me.stepAcc = (me.stepAcc || 0) + speed * dt;
       if (plant === true || (plant === null && me.stepAcc > 1.1)) {
         me.stepAcc = 0;
-        const surface = W.isUnder(me.zone) || me.zone === 'citadel' ? 'stone' : me.zone === 'forest' ? 'grass' : 'dirt';
-        if (me.rat) A.play('patter', me.pos, 0.5, { rev: 0.2 }); else A.play('step', me.pos, 0.55, { wet: W.heightAt(me.pos.x, me.pos.z) < W.waterAt(me.pos.x, me.pos.z), rev: 0.3, surface, armor: !!(HC.STYLES[me.avatar.style] || {}).armor });
+        const surface = W.surfaceAt(me.pos.x, me.pos.z), rainy = HC.Gfx.weather.wet > 0.4 && !W.isUnder(me.zone) ? 0.5 : 0;
+        if (me.rat) A.play('patter', me.pos, 0.5, { rev: 0.2 }); else A.play('step', me.pos, 0.55, { wet: W.heightAt(me.pos.x, me.pos.z) < W.waterAt(me.pos.x, me.pos.z) || rainy, rev: 0.4, surface, armor: !!(HC.STYLES[me.avatar.style] || {}).armor });
       }
     } else speed = 0;
     if (me.act === 'block' && me.lock) faceTarget();
@@ -2027,8 +2049,8 @@
     me.avatar.air = (me.airOff || 0) > 0.05;
     me.vel.copy(me.pos).sub(prev).divideScalar(Math.max(dt, 1e-3));
     me.look = me.camYaw;
-    if (!zoneShown[me.zone] && me.zone !== 'wilds') { zoneShown[me.zone] = true; areaBanner(W.areaName(me.zone).toUpperCase()); }
-    A.setAmbience(AMB[me.zone] || 'village');
+    if (!zoneShown[me.zone] && me.zone !== 'wilds') { zoneShown[me.zone] = true; areaBanner(W.areaName(me.zone).toUpperCase()); A.play('knell', null, 0.5, { delay: 0.3 }); }
+    A.setAmbience(AMB[me.zone] || 'village', me.zone);
     me.avatar.setHeadVisible(!me.fp || !!G.customizing);
   }
 
@@ -2104,7 +2126,7 @@
         const gy2 = W.heightAt(pos.x, pos.z) + 0.5; if (pos.y < gy2) pos.y = gy2;
         camera.position.lerp(pos, 1 - Math.exp(-14 * dt)); camera.lookAt(target);
       }
-      if (G.shakeA > 0) { camera.position.x += (Math.random() - 0.5) * G.shakeA * 0.4; camera.position.y += (Math.random() - 0.5) * G.shakeA * 0.4; }
+      if (G.shakeA > 0) { camera.position.x += (Math.random() - 0.5) * G.shakeA * 0.4 * (SV().shake === undefined ? 1 : SV().shake); camera.position.y += (Math.random() - 0.5) * G.shakeA * 0.4 * (SV().shake === undefined ? 1 : SV().shake); }
       show('lockon', false);
       return;
     }
@@ -2162,7 +2184,7 @@
         camera.rotateZ((Math.sin(t * 0.61) + Math.sin(t * 1.37 + 2) * 0.5) * 0.0035);
       }
     }
-    if (G.shakeA > 0) { camera.position.x += (Math.random() - 0.5) * G.shakeA * 0.4; camera.position.y += (Math.random() - 0.5) * G.shakeA * 0.4; }
+    if (G.shakeA > 0) { camera.position.x += (Math.random() - 0.5) * G.shakeA * 0.4 * (SV().shake === undefined ? 1 : SV().shake); camera.position.y += (Math.random() - 0.5) * G.shakeA * 0.4 * (SV().shake === undefined ? 1 : SV().shake); }
     if (me.fx && me.fx.drunk > 0) { camera.rotateZ(Math.sin(G.t * 1.3) * 0.14); camera.rotateX(Math.sin(G.t * 0.9) * 0.05); me.camYaw += Math.sin(G.t * 0.7) * dt * 0.4; }
     if (me.lock && me.lock.alive) {
       const p = me.lock.pos.clone().setY(me.lock.pos.y + Math.min(me.lock.cfg.h * 0.75, 3)).project(camera);
@@ -2219,7 +2241,7 @@
     const sunset = out && look !== 'day' && look !== 'night' ? Math.max(0, 1 - Math.abs(dv - 0.5) * 2.4) : 0;   // dawn and dusk glow amber
     tmpC.setHex(e.fog).lerp(_c1.setHex(me.zone === 'forest' ? 0x4a544e : 0x6a727c), dv).lerp(_c3.setHex(0x9a6448), sunset * 0.55).lerp(_c2.setHex(0x2c0c0a), bl * 0.8);
     scene.fog.color.lerp(tmpC, k); scene.background.copy(scene.fog.color);
-    const hemiT = e.hemi + (0.9 - e.hemi) * dv + 0.12 * bl, moonT = e.moon + (1.35 - e.moon) * dv;
+    const hemiT = e.hemi + (0.9 - e.hemi) * dv + 0.12 * bl, moonT = e.moon + (1.75 - e.moon) * dv;
     hemi.intensity += (hemiT - hemi.intensity) * k; moon.intensity += (moonT - moon.intensity) * k;
     if (G.rim) { const rimT = SV().cinematic !== false ? (out ? 0.32 : 0.12) * (1 - 0.6 * dv) : 0; G.rim.intensity += (rimT - G.rim.intensity) * k; G.rim.color.lerp(_c1.setHex(bl ? 0xa04030 : 0x7088b8), k); }
     moon.color.lerp(_c3.setHex(0x9aa4c0).lerp(_c1.setHex(0xfff0dc), dv).lerp(_c2.setHex(0xff4a30), bl), k);

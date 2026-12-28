@@ -3,7 +3,8 @@
 // random variants & pitch jitter, ambience/music beds that crossfade by zone, procedural fallbacks.
 (function () {
   const A = HC.Audio = {};
-  let ctx, master, comp, reverb, revSend, noiseBuf, sfxBus, musBus, ready = false;
+  let ctx, master, comp, revSend, noiseBuf, sfxBus, musBus, ambBus, uiBus, duckG, muffle, ready = false, voices = 0;
+  const LP = { x: 0, y: 0, z: 0 };
   const buffers = {}, beds = {};
   const vol = { master: 0.9, music: 0.55, sfx: 1.0 };
 
@@ -16,16 +17,41 @@
     comp = ctx.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 4;
     master = ctx.createGain(); master.gain.value = vol.master;
     sfxBus = ctx.createGain(); sfxBus.gain.value = vol.sfx; musBus = ctx.createGain(); musBus.gain.value = vol.music;
-    sfxBus.connect(master); musBus.connect(master); master.connect(comp); comp.connect(ctx.destination);
+    duckG = ctx.createGain(); ambBus = ctx.createGain(); uiBus = ctx.createGain(); muffle = ctx.createBiquadFilter(); muffle.type = 'lowpass'; muffle.frequency.value = 20000; muffle.Q.value = 0.4;
+    sfxBus.connect(master); musBus.connect(duckG); ambBus.connect(duckG); duckG.connect(master); uiBus.connect(comp);
+    ambBus.gain.value = vol.sfx; uiBus.gain.value = vol.master * vol.sfx * 0.55;
+    master.connect(muffle); muffle.connect(comp); comp.connect(ctx.destination);
     noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
     const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-    reverb = ctx.createConvolver();
-    const len = ctx.sampleRate * 3.2, ir = ctx.createBuffer(2, len, ctx.sampleRate);
-    for (let c = 0; c < 2; c++) { const ch = ir.getChannelData(c); for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3.2); }
-    reverb.buffer = ir; revSend = ctx.createGain(); revSend.gain.value = 0.3; revSend.connect(reverb); reverb.connect(sfxBus);
+    revSend = ctx.createGain(); revSend.gain.value = 0.3;
+    setSpace('open', true);
     ready = true;
     decodeAll();
   };
+  // ---- the sound of a place: every kind of space gets its own echo, built once and crossfaded as you walk between them
+  // [length s, how fast highs die, first echo s, early reflections, level]
+  const SPACES = { open: [1.6, 1800, 0.06, 3, 0.16], woods: [1.1, 1300, 0.02, 12, 0.22], court: [2.6, 2600, 0.045, 7, 0.34], crypt: [2.0, 2300, 0.008, 14, 0.5], hall: [6.0, 2100, 0.03, 9, 0.62], cavern: [4.6, 1200, 0.05, 6, 0.6] };
+  const spaces = {}; let space = null;
+  function impulse([len, damp, pre, early]) {
+    const R = ctx.sampleRate, n = Math.floor(R * len), ir = ctx.createBuffer(2, n, R), p = Math.floor(pre * R); let seed = 17; const rnd = () => (seed = (seed * 16807) % 2147483647) / 1073741823.5 - 1;
+    for (let c = 0; c < 2; c++) {
+      const d = ir.getChannelData(c); let lp = 0, e = 0;
+      for (let i = p; i < n; i++) { const t = (i - p) / R, k = Math.exp(-6.9 * t / len), a = 1 - Math.exp(-6.283 * (300 + damp * 2.2 * Math.exp(-t * 4 / len)) / R); lp += (rnd() - lp) * a; const v = lp / Math.sqrt(a) * k * Math.min(1, t * 60); d[i] = v; e += v * v; }
+      const g = 1 / Math.sqrt(e); for (let i = p; i < n; i++) d[i] *= g;
+      for (let k = 0; k < early; k++) { const i = p + Math.floor((0.004 + Math.abs(rnd()) * 0.075) * R); if (i < n) d[i] += rnd() * 0.22; }
+    }
+    return ir;
+  }
+  function setSpace(name, now) {
+    if (space === name || !SPACES[name]) return; space = name;
+    if (!spaces[name]) { const c = ctx.createConvolver(), g = ctx.createGain(); c.normalize = false; c.buffer = impulse(SPACES[name]); g.gain.value = 0; c.connect(g); g.connect(sfxBus); spaces[name] = { c, g }; }
+    const t = ctx.currentTime;
+    Object.entries(spaces).forEach(([k, s]) => {
+      clearTimeout(s.off);
+      if (k === name) { revSend.connect(s.c); if (now) s.g.gain.value = SPACES[k][4]; else s.g.gain.setTargetAtTime(SPACES[k][4], t, 0.7); }
+      else { s.g.gain.setTargetAtTime(0, t, 0.7); s.off = setTimeout(() => { try { revSend.disconnect(s.c); } catch (e) { } }, 5000); }   // silent echoes cost nothing
+    });
+  }
   A.resume = () => { if (ctx && !A.paused && ctx.state !== 'running') ctx.resume(); };
   // pause menu / reading / dialogue in a solo journey: every sound, music and ambience stops exactly where it is
   A.paused = false;
@@ -73,6 +99,7 @@
     if (!ready) return;
     const t = ctx.currentTime;
     master.gain.setTargetAtTime(vol.master, t, 0.1); musBus.gain.setTargetAtTime(vol.music, t, 0.1); sfxBus.gain.setTargetAtTime(vol.sfx, t, 0.1);
+    ambBus.gain.setTargetAtTime(vol.sfx, t, 0.1); uiBus.gain.setTargetAtTime(vol.master * vol.sfx * 0.55, t, 0.1);
   };
   A.master = v => { if (ready) master.gain.setTargetAtTime(v * vol.master, ctx.currentTime, 0.8); };
 
@@ -87,7 +114,7 @@
   });
   async function decodeAll() {
     const lib = window.HC_SFX || {};
-    for (const [ev, list] of Object.entries(lib)) {
+    for (const [ev, list] of Object.entries(lib).sort((a, b) => /^ui_/.test(b[0]) - /^ui_/.test(a[0]))) {   // the menu's own sounds first
       if (isBed(ev)) continue;
       buffers[ev] = [];
       for (const uri of list) { const b = await decode(uri); if (b) buffers[ev].push(b); }
@@ -103,6 +130,7 @@
 
   A.setListener = function (p, f) {
     if (!ready) return;
+    LP.x = p.x; LP.y = p.y; LP.z = p.z;
     const L = ctx.listener, t = ctx.currentTime;
     if (L.positionX) {
       L.positionX.setValueAtTime(p.x, t); L.positionY.setValueAtTime(p.y, t); L.positionZ.setValueAtTime(p.z, t);
@@ -118,8 +146,13 @@
       const p = ctx.createPanner();
       p.panningModel = 'HRTF'; p.distanceModel = 'inverse'; p.refDistance = 4; p.rolloffFactor = 1.1; p.maxDistance = 300;
       if (p.positionX) { p.positionX.value = pos.x; p.positionY.value = pos.y; p.positionZ.value = pos.z; } else p.setPosition(pos.x, pos.y, pos.z);
-      g.connect(p); p.connect(sfxBus);
-      if (rev) { const s = ctx.createGain(); s.gain.value = rev; p.connect(s); s.connect(revSend); }
+      // air swallows the highs of far-off sounds, and stone between you and a sound swallows most of it
+      const dist = Math.hypot(pos.x - LP.x, pos.y - LP.y, pos.z - LP.z), W = HC.World;
+      const wall = dist > 3 && LP.x > 1500 && pos.x > 1500 && W && W.rayFree && W.rayFree({ x: LP.x, y: 1.5, z: LP.z }, { x: pos.x, y: 1.5, z: pos.z }) < 1;
+      let src = g;
+      if (dist > 9 || wall) { const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = 0.3; f.frequency.value = Math.max(320, 19000 * Math.exp(-dist / 34)) * (wall ? 0.16 : 1) + 160; g.connect(f); src = f; if (wall) g.gain.value = v * 0.62; }
+      src.connect(p); p.connect(sfxBus);
+      if (rev) { const s = ctx.createGain(); s.gain.value = rev * Math.min(1.9, 0.75 + dist / 32) * (wall ? 1.3 : 1); src.connect(s); s.connect(revSend); }   // far away you hear the room, not the thing
     } else {
       g.connect(sfxBus);
       if (rev) { const s = ctx.createGain(); s.gain.value = rev * 0.5; g.connect(s); s.connect(revSend); }
@@ -139,7 +172,9 @@
   A.LEAD = 0.06;
   function sample(ev, dest, t, rate = 1, gain = 1, align = false) {
     const list = buffers[ev]; if (!list || !list.length) return false;
-    const s = ctx.createBufferSource(); s.buffer = list[Math.floor(Math.random() * list.length)];
+    if (voices > 60) return false;                                  // a crowded fight: past this, extra sounds are only mud
+    let k = Math.floor(Math.random() * list.length); if (k === list.last && list.length > 1) k = (k + 1) % list.length; list.last = k;   // never the same take twice running
+    const s = ctx.createBufferSource(); s.buffer = list[k]; voices++; s.onended = () => { voices--; };
     const r = s.playbackRate.value = rate * (0.92 + Math.random() * 0.16);
     const g = ctx.createGain(); g.gain.value = gain; s.connect(g); g.connect(dest);
     if (!align) { s.start(t); return true; }
@@ -177,7 +212,7 @@
   };
   // game event -> recorded sample (+ optional procedural layer)
   const MAP = {
-    step: o => o.surface === 'grass' ? 'step_grass' : o.surface === 'stone' ? 'step_stone' : 'step',
+    step: o => o.surface === 'grass' ? 'step_grass' : o.surface === 'stone' ? 'step_stone' : o.surface === 'gravel' && buffers.step_gravel ? 'step_gravel' : 'step',
     swing: 'swing', heavySwing: 'swing_heavy', hit: 'hit', hit_heavy: 'hit_heavy', hit_armor: 'hit_armor', clang: 'clang', hurt: 'hurt', roll: 'roll',
     screech: 'screech', growl: 'growl', snarl: 'snarl', gurgle: 'gurgle', edeath: 'edeath', moan: 'moan', whisper: 'whisper',
     roar: 'roar', boss_idle: 'boss_idle', boom: 'boom', door: 'door', gate: 'gate', creak: 'creak', crow: 'creak', pickup: 'pickup',
@@ -186,7 +221,8 @@
   // newer recorded events play their own sample of the same name
   ['bow_draw', 'bow_shoot', 'bow_nock', 'xbow_shoot', 'xbow_reload', 'arrow_fly', 'arrow_hit', 'arrow_thunk', 'draw_blade', 'draw_dagger', 'sheath',
     'swing_dagger', 'swing_spear', 'swing_axe', 'parry', 'hit_plate', 'chop', 'spell', 'glass', 'inv_open', 'coins', 'jingle_rare', 'jingle_win', 'jingle_lose',
-    'ui_click', 'equip_cloth', 'equip_metal', 'drop_item', 'laugh', 'goblin'].forEach(n => { MAP[n] = n; });
+    'ui_click', 'equip_cloth', 'equip_metal', 'drop_item', 'laugh', 'goblin',
+    'step_water', 'door_shut', 'metal_far', 'howl', 'scream_far', 'breath', 'stinger', 'thunder', 'heart', 'riser', 'knell', 'crit', 'holy'].forEach(n => { MAP[n] = n; });
   const RATE = { crow: 1.4, stone: 0.7 };
   const IMPACT = new Set(['hit', 'hit_heavy', 'hit_armor', 'hit_plate', 'chop', 'clang', 'arrow_hit', 'arrow_thunk', 'stone', 'parry']);
   const LAYER = { bell: ['bell'], ping: ['ping'], shrine: ['shrine'], death: ['death'], gate: ['rumble'], boom: ['sub'], roar: ['sub'] };
@@ -288,7 +324,11 @@
     if (name === 'screech' && Math.random() < 0.4) sample('goblin', d, t, 0.8, 0.7);   // more variety for the hollow
     if (name === 'bell') sample('bellhit', d, t, 0.5, 0.6);
     (LAYER[name] || []).forEach(l => PROC[l](d, t));
-    if (name === 'step' && opts.wet) PROC.splash(d, t);
+    if (name === 'step' && opts.wet) { if (!sample('step_water', d, t, 1, opts.wet === true ? 0.8 : 0.5 * opts.wet)) PROC.splash(d, t); }
+    if (name === 'parry') { sample('crit', d, t, 1, 0.42); A.duck(0.45, 0.5); }
+    if (name === 'shrine') sample('holy', d, t + 0.15, 1, 0.55);
+    if (name === 'roar') A.duck(0.5, 1.6);
+    if (name === 'stinger' || name === 'knell') A.duck(0.4, 2.5);
   };
 
   // ---- the car engine: a continuous note whose pitch follows the revs (gear changes drop it), plus tyre squeal
@@ -311,55 +351,132 @@
     eng.g.gain.setTargetAtTime((0.07 + s.load * 0.08 + rpm * 0.05) * (s.vol || 1), t, 0.06);
     eng.sq.gain.setTargetAtTime(Math.min(0.18, Math.max(0, s.slip - 2) * 0.03) * (s.vol || 1), t, 0.05);
   };
-  // ---- ambience & music beds
+  // ---- ambience & music beds: every region has its own weather of sound and its own theme
   const BED_SET = {
-    village: { amb_wind: 0.32, amb_dread: 0.15, mus_explore: 0.5 },
-    forest: { amb_forest: 0.45, amb_wind: 0.18, mus_explore: 0.4 },
-    dungeon: { amb_dungeon: 0.55, mus_under: 0.55 },
-    arena: { amb_hell: 0.4, amb_dread: 0.15 },
-    silent: {},
+    menu: { mus_menu: 0.62 },
+    village: { amb_wind: 0.30, amb_dread: 0.12, mus_explore: 0.46 },
+    wilds: { amb_wind: 0.22, amb_howl: 0.24, mus_explore: 0.36 },
+    forest: { amb_woods: 0.62, amb_forest: 0.10, mus_forest: 0.5 },
+    crater: { amb_howl: 0.34, amb_deep: 0.14, mus_nave: 0.26 },
+    citadel: { amb_howl: 0.5, mus_citadel: 0.46 },
+    catacombs: { amb_crypt: 0.6, amb_dungeon: 0.18, mus_crypt: 0.46 },
+    brotherArena: { amb_hell: 0.3, amb_crypt: 0.3 },
+    nave: { amb_cave: 0.6, amb_dungeon: 0.2, mus_nave: 0.52 },
+    bellArena: { amb_cave: 0.4, amb_hell: 0.22 },
+    below: { amb_deep: 0.62, amb_belly: 0.2, mus_under: 0.44 },
+    kingArena: { amb_deep: 0.5, amb_hell: 0.3 },
+    dungeon: { amb_dungeon: 0.55, mus_under: 0.55 }, arena: { amb_hell: 0.4, amb_dread: 0.15 }, silent: {},
+    end_seal: { mus_end: 0.7, amb_wind: 0.12 }, end_destroy: { mus_end: 0.55, amb_howl: 0.3 }, end_crown: { mus_citadel: 0.6, amb_deep: 0.4 },
   };
-  let bedZone = 'silent', bossOn = false;
+  // played instead while (or if) the second sound file is not there
+  const STAND_IN = { amb_woods: 'amb_forest', amb_howl: 'amb_wind', amb_crypt: 'amb_dungeon', amb_cave: 'amb_dungeon', amb_deep: 'amb_hell', mus_forest: 'mus_explore', mus_citadel: 'mus_explore', mus_nave: 'mus_under', mus_crypt: 'mus_under' };
+  const SPACE = { village: 'open', wilds: 'open', forest: 'woods', crater: 'court', citadel: 'court', catacombs: 'crypt', brotherArena: 'cavern', nave: 'hall', bellArena: 'hall', below: 'cavern', kingArena: 'cavern', dungeon: 'crypt', arena: 'cavern' };
+  const BOSS_RATE = { sentinel: 0.96, brother: 0.91, corvane: 1, bellbearer: 0.86, king: 0.82, onlooker: 0.78 };   // the same battle hymn, slower and heavier the deeper you go
+  let bedZone = 'silent', bossOn = 0, hush = false, rainAmt = 0;
+  const has = ev => !!(buffers[ev] || (window.HC_SFX || {})[ev]);
   function bed(ev) {
     if (beds[ev]) return beds[ev];
     const list = buffers[ev]; if (!list || !list.length) { loadBed(ev); return null; }
     const s = ctx.createBufferSource(); s.buffer = list[0]; s.loop = true;
     const g = ctx.createGain(); g.gain.value = 0;
-    s.connect(g); g.connect(/^mus_/.test(ev) ? musBus : sfxBus); s.start(0, Math.random() * Math.max(0, list[0].duration - 1));
+    s.connect(g); g.connect(/^mus_/.test(ev) ? musBus : ambBus); s.start(0, /^mus_(menu|end|boss)/.test(ev) ? 0 : Math.random() * Math.max(0, list[0].duration - 1));
     return (beds[ev] = { s, g });
   }
   function refreshBeds() {
     if (!ready) return;
-    const want = Object.assign({}, BED_SET[bedZone] || {});
-    if (bossOn) { Object.keys(want).forEach(k => { if (/^mus_/.test(k)) want[k] = 0; }); want.mus_boss = 0.8; }
+    const want = {};
+    Object.entries(BED_SET[bedZone] || {}).forEach(([ev, v]) => { if (!has(ev)) ev = STAND_IN[ev]; if (ev && has(ev)) want[ev] = Math.max(want[ev] || 0, v); });
+    if (bossOn) { Object.keys(want).forEach(k => { if (/^mus_/.test(k)) want[k] = 0; }); want.mus_boss = 0.8; if (bossOn > 1 && has('mus_fury')) want.mus_fury = 0.42; }
+    if (rainAmt > 0.02 && has('amb_rain')) want.amb_rain = rainAmt;
+    if (hush && !bossOn) Object.keys(want).forEach(k => { want[k] *= /^mus_/.test(k) ? 0.02 : 0.05; });
     const all = new Set([...Object.keys(beds), ...Object.keys(want)]);
     all.forEach(ev => {
       const b = (want[ev] ? bed(ev) : beds[ev]); if (!b) return;
-      b.g.gain.setTargetAtTime(want[ev] || 0, ctx.currentTime, 2.0);
-      clearTimeout(b.drop);
+      if (ev === 'mus_boss' && bossOn) { const k = HC.Game && HC.Game.activeBoss; b.s.playbackRate.setTargetAtTime((BOSS_RATE[k] || 1) * (bossOn > 1 ? 1.05 : 1), ctx.currentTime, 1.2); }
+      b.g.gain.setTargetAtTime(want[ev] || 0, ctx.currentTime, hush ? 0.9 : bossOn || /^mus_boss|^mus_fury/.test(ev) ? 0.9 : ev === 'amb_rain' ? 1.2 : 2.2);
+      if (want[ev]) { clearTimeout(b.drop); b.drop = 0; }
       // once a bed has faded out, stop it and free its decoded audio (it is decoded again if it comes back)
-      if (!want[ev]) b.drop = setTimeout(() => { try { b.s.stop(); } catch (e) { } b.s.disconnect(); delete beds[ev]; delete buffers[ev]; }, 12000);
+      else if (!b.drop) b.drop = setTimeout(() => { try { b.s.stop(); } catch (e) { } b.s.disconnect(); delete beds[ev]; delete buffers[ev]; }, 14000);
     });
   }
-  A.setAmbience = function (zone) {
-    if (!ready || bedZone === zone) return;
-    bedZone = zone;
-    A.setReverb({ village: 0.25, forest: 0.3, dungeon: 0.7, arena: 0.8 }[zone] || 0.3);
+  // the regional music and ambience live in a second file, fetched while you are already playing
+  let asked = false;
+  A.loadMore = function () {
+    if (asked || HC.lowMem || HC.safeLevel) return; asked = true;
+    const el = document.createElement('script'); el.src = 'js/sounds2.js?v=20261228a'; el.async = true; el.onerror = () => console.warn('js/sounds2.js is missing: regional music and ambience are off'); document.head.appendChild(el);
+  };
+  A.more = () => refreshBeds();
+  A.setAmbience = function (kind, zone) {
+    const z = zone && BED_SET[zone] ? zone : kind;
+    if (!ready || bedZone === z || /^end_/.test(bedZone)) return;
+    A.loadMore(); bedZone = z; hush = false;
+    setSpace(SPACE[z] || 'open'); A.setReverb(1);
     refreshBeds();
   };
-  A.bossMusic = function (on) { if (!ready) return; bossOn = !!on; refreshBeds(); };
+  A.menu = on => { if (ready && (bedZone === 'silent' || bedZone === 'menu')) { bedZone = on ? 'menu' : 'silent'; refreshBeds(); } };
+  A.ending = kind => { if (!ready) return; bossOn = 0; hush = false; bedZone = BED_SET['end_' + kind] ? 'end_' + kind : 'silent'; refreshBeds(); };
+  A.bossMusic = function (on, phase) { if (!ready) return; bossOn = on ? phase || 1 : 0; hush = false; refreshBeds(); };
+  A.setRain = v => { if (Math.abs(v - rainAmt) > 0.04 || (v === 0 && rainAmt)) { rainAmt = v; refreshBeds(); } };
+  // music and ambience step back for a moment so something important can be heard
+  A.duck = function (to, secs) { if (!ready) return; const g = duckG.gain, t = ctx.currentTime; g.cancelScheduledValues(t); g.setTargetAtTime(to, t, 0.05); g.setTargetAtTime(1, t + secs, 0.9); };
+  // near death (or down): the world goes dull, as if under water. f: 0..1
+  let muf = 0;
+  A.muffle = f => { if (!ready || Math.abs(f - muf) < 0.03) return; muf = f; muffle.frequency.setTargetAtTime(20000 * Math.pow(0.03, f), ctx.currentTime, 0.4); };
+  A.ui = function (n, v = 0.6) {
+    if (!ready || !ctx || ctx.state !== 'running') return;
+    const g = ctx.createGain(); g.gain.value = v; g.connect(uiBus); sample({ hover: 'ui_hover', click: 'ui_tap', confirm: 'ui_confirm', back: 'ui_back', deny: 'ui_deny', toggle: 'ui_toggle', open: 'ui_open', close: 'ui_close' }[n] || n, g, ctx.currentTime, 1, 1);
+  };
 
-  // occasional ambient details
-  let detailT = 3;
+  // ---- fires you can hear: the nearest few burn as looping sounds that stay in place
+  const fires = []; let fireT = 0;
+  function tickFires(dt, lp) {
+    if ((fireT -= dt) > 0) return; fireT = 0.4;
+    const b = buffers.fire && buffers.fire[0], W = HC.World; if (!b || !W || !W.lightSources) return;
+    const near = W.lightSources.filter(s => s.fire && Math.abs(s.pos.x - lp.x) < 18 && Math.abs(s.pos.z - lp.z) < 18).map(s => [s.pos.distanceTo(lp), s]).filter(a => a[0] < 18).sort((a, c) => a[0] - c[0]).slice(0, 3).map(a => a[1]);
+    for (let i = fires.length - 1; i >= 0; i--) if (!near.includes(fires[i].src)) { const f = fires.splice(i, 1)[0]; f.g.gain.setTargetAtTime(0, ctx.currentTime, 0.3); setTimeout(() => { try { f.s.stop(); } catch (e) { } f.p.disconnect(); }, 1500); }
+    near.forEach(src => {
+      if (fires.some(f => f.src === src)) return;
+      const s = ctx.createBufferSource(), g = ctx.createGain(), p = ctx.createPanner(); s.buffer = b; s.loop = true; s.playbackRate.value = 0.8 + Math.random() * 0.3; g.gain.value = 0; g.gain.setTargetAtTime(0.5, ctx.currentTime, 0.5);
+      p.panningModel = 'equalpower'; p.distanceModel = 'exponential'; p.refDistance = 1.6; p.rolloffFactor = 1.35; if (p.positionX) { p.positionX.value = src.pos.x; p.positionY.value = src.pos.y; p.positionZ.value = src.pos.z; } else p.setPosition(src.pos.x, src.pos.y, src.pos.z);
+      s.connect(g); g.connect(p); p.connect(sfxBus); s.start(0, Math.random() * b.duration); fires.push({ src, s, g, p });
+    });
+  }
+
+  // ---- the things you half hear: each region's own details, never the same one twice in a row
+  // [sound, loudness, nearest m, farthest m, weight, options]
+  const DETAIL = {
+    village: [['creak', 0.5, 8, 24, 4, { house: true }], ['knock', 0.45, 0, 0, 2, { house: true }], ['door_shut', 0.7, 0, 0, 2, { house: true }], ['step', 0.7, 0, 0, 2, { house: true, walk: 5, surface: 'stone' }], ['drip', 0.35, 5, 14, 2], ['breath', 0.3, 7, 12, 0.5]],
+    wilds: [['howl', 0.8, 60, 110, 1.4], ['creak', 0.35, 14, 30, 2], ['metal_far', 0.5, 40, 80, 1], ['moan', 0.5, 45, 80, 1]],
+    forest: [['creak', 0.45, 10, 32, 4, { rate: 0.7 }], ['chop', 0.35, 14, 34, 2.5, { rate: 1.5 }], ['howl', 0.6, 50, 100, 1], ['step', 0.9, 10, 18, 2, { walk: 4, surface: 'grass' }], ['whisper', 0.35, 7, 16, 1], ['breath', 0.35, 6, 10, 0.8], ['goblin', 0.25, 30, 55, 0.7, { rate: 0.6 }]],
+    crater: [['drip', 0.4, 6, 18, 2], ['bell', 0.10, 50, 60, 0.6], ['stone', 0.45, 18, 40, 2], ['moan', 0.5, 30, 60, 1]],
+    citadel: [['metal_far', 0.7, 20, 55, 3], ['step', 0.9, 16, 30, 2, { walk: 6, surface: 'stone', armor: true, rate: 0.85 }], ['gate', 0.25, 30, 60, 1], ['stone', 0.5, 14, 36, 2, { rate: 0.6 }], ['creak', 0.4, 14, 30, 1.5]],
+    catacombs: [['drip', 0.55, 5, 18, 5], ['stone', 0.4, 10, 26, 2, { rate: 0.7 }], ['scream_far', 0.45, 30, 55, 0.5], ['whisper', 0.4, 6, 14, 1], ['knock', 0.45, 7, 18, 1], ['breath', 0.4, 5, 9, 0.7]],
+    nave: [['drip', 0.6, 6, 28, 5], ['knell', 0.35, 40, 60, 0.9], ['moan', 0.35, 26, 50, 1], ['door_shut', 0.6, 24, 45, 1], ['step', 0.9, 18, 32, 1.2, { walk: 6, surface: 'stone' }]],
+    below: [['stone', 0.5, 12, 34, 3, { rate: 0.5 }], ['metal_far', 0.6, 20, 50, 2, { rate: 0.6 }], ['scream_far', 0.5, 30, 60, 0.8], ['boss_idle', 0.3, 45, 70, 1, { rate: 0.6 }], ['whisper', 0.45, 5, 12, 1.4], ['drip', 0.4, 6, 18, 2]],
+  };
+  let detailT = 4, lastDetail = null, hushT = 70 + Math.random() * 60, hushLeft = 0;
   A.update = function (dt, lp) {
     if (!ready) return;
-    detailT -= dt;
-    if (detailT > 0) return;
-    detailT = 5 + Math.random() * 10;
-    const a = Math.random() * Math.PI * 2, r = 12 + Math.random() * 25;
-    const p = { x: lp.x + Math.cos(a) * r, y: lp.y + 2, z: lp.z + Math.sin(a) * r };
-    if (bedZone === 'dungeon') A.play(Math.random() < 0.7 ? 'drip' : 'creak', p, 0.6);
-    else if (bedZone === 'forest') A.play(Math.random() < 0.6 ? 'creak' : 'whisper', p, 0.35);
-    else if (bedZone === 'village' && Math.random() < 0.5) A.play('creak', p, 0.4);
+    tickFires(dt, lp);
+    const G = HC.Game, X = HC.Gfx, me = G && G.api && G.api.me && G.api.me();
+    if (X && X.weather) { const under = lp.x > 1500; A.setRain((X.weather.snow ? 0 : Math.max(0, X.weather.rain - 0.03)) * (under ? 0.06 : 0.75)); }
+    if (me) A.muffle(me.downed ? 0.75 : Math.max(0, 0.22 - me.hp / (me.maxHp || 1)) * 2.6);
+    // once in a while everything simply stops
+    if (hush) { if ((hushLeft -= dt) <= 0) { hush = false; refreshBeds(); } }
+    else if (!bossOn && (hushT -= dt) <= 0) {
+      hushT = 110 + Math.random() * 130;
+      if (/forest|catacombs|below|nave/.test(bedZone)) { hush = true; hushLeft = 8 + Math.random() * 6; refreshBeds(); detailT = hushLeft * (0.55 + Math.random() * 0.4); }
+    }
+    if ((detailT -= dt) > 0 || bossOn) return;
+    detailT = 6 + Math.random() * 13;
+    const list = DETAIL[bedZone]; if (!list) return;
+    let pick = null; for (let k = 0; k < 4 && (!pick || pick === lastDetail); k++) { let r = Math.random() * list.reduce((s, d) => s + d[4], 0); pick = list.find(d => (r -= d[4]) <= 0) || list[0]; } lastDetail = pick;
+    const [n, v, near, far, , o = {}] = pick; let a = Math.random() * Math.PI * 2, r = near + Math.random() * (far - near), p = { x: lp.x + Math.cos(a) * r, y: lp.y + (n === 'step' ? 0 : 1.5), z: lp.z + Math.sin(a) * r };
+    if (o.house) {                              // from inside one of the empty houses nearby
+      const hs = (HC.World.houses || []).filter(h => h.position.distanceTo(lp) < 38); if (!hs.length) return;
+      const h = hs[Math.floor(Math.random() * hs.length)]; p = { x: h.position.x, y: h.position.y + (o.walk ? 3.6 : 1.5), z: h.position.z };
+    }
+    if (o.walk) { a += 1.57; for (let i = 0; i < o.walk; i++) A.play(n, { x: p.x + Math.cos(a) * i * 0.7, y: p.y, z: p.z + Math.sin(a) * i * 0.7 }, v * (o.house ? 0.8 : 1), Object.assign({}, o, { delay: i * 0.55 + Math.random() * 0.05, rev: 1 })); }
+    else A.play(n, p, v, Object.assign({ rev: 1.2 }, o));
   };
 })();

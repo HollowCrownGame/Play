@@ -101,7 +101,7 @@
     beatT += dt * (1.2 + (0.25 - f) * 4);
     const pulse = Math.pow(Math.max(0, Math.sin(beatT * Math.PI * 2)), 6);
     low.style.opacity = (0.35 + (0.25 - f) * 2) + pulse * 0.35;
-    if (beatT > 1) { beatT -= 1; try { HC.Audio.play('step', null, 0.35); } catch (e) { } }
+    if (beatT > 1) { beatT -= 1; try { HC.Audio.play('heart', null, 0.8, { rev: 0 }); } catch (e) { } }
   }
 
   // ---------------------------------------------------------------- clock + coordinates
@@ -169,13 +169,13 @@
     ['Fighting', [['Left click / J', 'Attack'], ['Q', 'Heavy attack'], ['Right click / K', 'Block (aim with a gun)'], ['Tab', 'Lock on'], ['R', 'Drink an Ember Flask'], ['1 - 4', 'Quick items']]],
     ['World', [['E', 'Interact / revive'], ['F', 'Lantern'], ['G', 'Ping'], ['M', 'Map'], ['I', 'Satchel'], ['P', 'Character']]],
     ['Talking', [['Enter', 'Chat ( /help for commands)'], ['Up / Down', 'Earlier messages'], ['Tab (in chat)', 'Complete a command or name'], ['F8', 'Command menu']]],
-    ['Extras', [['F1', 'This help'], ['F2', 'Screenshot'], ['Z X T Y U', 'Gojo: Blue, Red, Purple (hold), Domain, Infinity'], ['X Z B N', 'Traitor round: strike, lights, report, council']]],
+    ['Extras', [['L', 'Gestures (or /e dance, sit, bow...)'], ['F1', 'This help'], ['F2', 'Screenshot'], ['Z X T Y U', 'Gojo: Blue, Red, Purple (hold), Domain, Infinity'], ['X Z B N', 'Traitor round: strike, lights, report, council']]],
   ];
   const OPTS = [['dmgNums', 'Damage numbers'], ['hpBars', 'Health bars over enemies you hit or lock on to'], ['lowHp', 'Heartbeat and red edge when your health is low'], ['clock', 'Show the clock (yours and Veyr\'s)'], ['coords', 'Show your coordinates'], ['autorunKey', 'O key toggles auto-run'], ['killCam', 'Slow-motion kill cam on big finishing blows']];
   function renderHelp() {
     $('qHelpBody').innerHTML = `<div class="cols">${KEYS.map(([h, rows]) => `<div><h3>${h}</h3>${rows.map(([k, d]) => `<div><span class="k">${esc(k)}</span>${esc(d)}</div>`).join('')}</div>`).join('')}</div>
       <h3>Options</h3>${OPTS.map(([k, l]) => `<label><input type="checkbox" data-q="${k}" ${S[k] ? 'checked' : ''}> ${esc(l)}</label>`).join('')}
-      <p class="small">Handy commands for everyone: /stuck (back to your last ember), /coords, /time, /roll 20, /afk.</p>`;
+      <p class="small">Handy commands for everyone: /stuck (back to your last ember), /coords, /time, /roll 20, /afk, /secrets, /oracle.</p>`;
     $('qHelpBody').querySelectorAll('[data-q]').forEach(c => c.onchange = () => { S[c.dataset.q] = c.checked; save(); });
   }
   function toggleHelp(on) {
