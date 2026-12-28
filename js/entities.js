@@ -1064,6 +1064,10 @@
           }
           r.move(this.speed, P);
       }
+      // sitting down anywhere but in the car: a log rolls up underneath
+      const seated = a !== 'drive' && /^Sitting_(Idle|Talking)/.test(r.curName || '');
+      if (seated && !this.seat) { this.seat = HC.World.logSeat(); this.root.add(this.seat); }
+      if (this.seat) this.seat.visible = seated;
       this.wasLayered = !!layer && layer[2] === 'upper';
       if (layer) r.layer(layer[0], layer[1], layer[2]); else r.layer(null);
       r.update(dt);

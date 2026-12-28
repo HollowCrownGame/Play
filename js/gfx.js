@@ -14,16 +14,33 @@
   // ================================================================ renderer
   X.init = function (r, s, m) {
     renderer = r; scene = s; moon = m; gl2 = r.capabilities.isWebGL2; small = !!HC.lowMem;
-    const q = SV().shadows || 'off';
-    if (q !== 'off' && SV().lighting !== 'simple') {
-      r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap;
-      m.castShadow = true; m.shadow.mapSize.setScalar(q === 'high' ? 2048 : 1024);
-      const c = m.shadow.camera, e = X.ext = q === 'high' ? 44 : 32;
-      c.left = c.bottom = -e; c.right = c.top = e; c.near = 1; c.far = 230; c.updateProjectionMatrix();
-      m.shadow.bias = -0.0006; m.shadow.normalBias = q === 'high' ? 0.05 : 0.08;
-      s.add(m.target); X.shadows = true;
-    }
+    X.setShadows(SV().shadows || 'off');
   };
+  // 'off' | 'low' | 'high', at any time. Returns true when it changed (the materials then need a refresh)
+  let shadowQ = 'off';
+  X.setShadows = function (q) {
+    if (q === shadowQ) return false; shadowQ = q;
+    const m = moon;
+    X.shadows = m.castShadow = q !== 'off';
+    if (!X.shadows) return true;
+    renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    m.shadow.mapSize.setScalar(q === 'high' ? 2048 : 1024);
+    if (m.shadow.map) { m.shadow.map.dispose(); m.shadow.map = null; }
+    const c = m.shadow.camera, e = X.ext = q === 'high' ? 44 : 32;
+    c.left = c.bottom = -e; c.right = c.top = e; c.near = 1; c.far = 230; c.updateProjectionMatrix();
+    m.shadow.bias = -0.0006; m.shadow.normalBias = q === 'high' ? 0.05 : 0.08;
+    scene.add(m.target); sweepT = 0; flagWorld();
+    return true;
+  };
+  function flagWorld() {
+    if (!W.terrain) return;                                  // not built yet: buildWorld calls this again
+    W.terrain.receiveShadow = true;
+    W.placed.forEach(p => p.o.traverse(o => flag(o)));
+    W.chunks.forEach(l => l.forEach(c => c.group.children.forEach(o => flag(o))));
+    (W.extraMeshes || []).forEach(o => { o.userData.gfx = false; flag(o, !o.userData.noCast); });
+    ((HC.Game && HC.Game.npcRigs) || []).forEach(r => r.root.traverse(o => flag(o)));
+    if (X.grass) X.grass.receiveShadow = true;
+  }
   // the shadow map follows you, looking a little ahead of the camera, and moves in whole texels so edges never shimmer
   const _f = new V3(), _c = new V3(), _r = new V3(), _u = new V3(), Y = new V3(0, 1, 0);
   function aimMoon(cam, under) {
@@ -65,17 +82,21 @@
   // ================================================================ after the world is built
   X.buildWorld = function () {
     const full = SV().textures !== 'flat' && SV().lighting !== 'simple';
-    if (X.shadows) {
-      W.terrain.receiveShadow = true;
-      W.placed.forEach(p => p.o.traverse(o => flag(o)));
-      W.chunks.forEach(l => l.forEach(c => c.group.children.forEach(o => flag(o))));
-      (W.extraMeshes || []).forEach(o => { o.userData.gfx = false; flag(o, !o.userData.noCast); });
-    }
+    if (X.shadows) flagWorld();
     if (gl2) heightTexture();
     buildFire();
-    if (gl2 && full && (SV().vegetation || 'off') !== 'off') buildGrass(SV().vegetation === 'high' ? 20000 : 8000);
+    X.setPlants(SV().vegetation || 'off');
     buildRain();
     if (full) buildEnv();
+  };
+
+  // grass density at any time: the blades are rebuilt, the scattered ferns and tufts are thinned out
+  let plantQ = null, plant0 = 0;
+  X.setPlants = function (q) {
+    if (q === plantQ) return; const k = HC.Settings.VEG[q] || 0; if (plantQ === null) plant0 = k; plantQ = q;
+    if (X.grass) { scene.remove(X.grass); X.grass.geometry.dispose(); X.grass.material.dispose(); X.grass = null; }
+    if (k && gl2 && X.hTex && (HC.Settings.built || SV()).textures !== 'flat') buildGrass(q === 'high' ? 20000 : 8000);
+    W.chunks.forEach((l, key) => { if (/^(fern|grass):/.test(key)) l.forEach(c => c.group.children.forEach(o => { if (o.userData.all === undefined) o.userData.all = o.count; o.count = Math.round(o.userData.all * (plant0 ? Math.min(1, k / plant0) : 0)); })); });
   };
 
   // image-based light: metal and wet stone reflect a baked sky outdoors and dim torchlight underground
@@ -316,6 +337,7 @@
       }` });
     const cam2 = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), gather), sc = new THREE.Scene(); mesh.frustumCulled = false; sc.add(mesh);
     const draw = (r, m, rt) => { mesh.material = m; r.setRenderTarget(rt); r.render(sc, cam2); };
+    this.dispose = () => { rtA.dispose(); rtB.dispose(); [gather, blur, comp].forEach(m => m.dispose()); mesh.geometry.dispose(); };
     this.enabled = true; this.needsSwap = true; this.clear = false; this.renderToScreen = false;
     this.setSize = (w, h) => { const a = Math.max(2, w >> 1), b = Math.max(2, h >> 1); rtA.setSize(a, b); rtB.setSize(a, b); U.res.value.set(a, b); blur.uniforms.e.value.set(1 / a, 1 / b); CU.e.value.set(1 / a, 1 / b); };
     this.render = (r, write, read) => {

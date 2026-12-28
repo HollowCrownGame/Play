@@ -741,7 +741,7 @@
     geo.setAttribute('splat', new THREE.BufferAttribute(spl, 3));
     const A = pbr('ground'), B = pbr('mud'), Cc = pbr('trail');
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, map: W.tex.ground, normalMap: A ? A.n : W.tex.groundN, normalScale: new THREE.Vector2(1, 1), roughness: 0.95 });
-    if (W.lowMode().flat) { mat.map = null; mat.normalMap = null; mat.color.setScalar(1.25); }
+    if (W.lowMode().flat) { mat.map = null; mat.normalMap = null; mat.color.setScalar(W.lowMode().simple ? 1.9 : 1.25); }
     else if (A && B && Cc) {
       mat.onBeforeCompile = sh => {
         Object.assign(sh.uniforms, { tA: { value: A.c }, tB: { value: B.c }, tC: { value: Cc.c }, nA: { value: A.n }, nB: { value: B.n }, nC: { value: Cc.n } });
@@ -758,7 +758,7 @@
             damp = clamp(damp * smoothstep(0.55, 0.95, vWn), 0.0, 1.0);
             tcol *= (0.55 + 0.9 * big) * (0.8 + 0.4 * mid); tcol = mix(tcol, tcol * vec3(0.72, 0.86, 0.60), smoothstep(0.5, 0.8, hc_n(vWxz * 0.17 + 20.0)) * bw.x * 0.7);
             tcol = mix(vec3(dot(tcol, vec3(0.33))), tcol, 0.72); diffuseColor.rgb *= tcol * vec3(0.64, 0.655, 0.68) * mix(1.0, 0.50, damp);
-            float sn = snowy * smoothstep(0.62, 0.90, vWn) * smoothstep(1.02 - snowy, 1.35 - snowy, hc_n(vWxz * 0.13) * 0.55 + mid * 0.30 + tcol.g * 0.5 + 0.12); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.36, 0.40, 0.47) * (0.85 + 0.25 * mid), sn); damp *= 1.0 - sn;`)
+            float sn = snowy * smoothstep(0.62, 0.90, vWn) * smoothstep(1.02 - snowy, 1.35 - snowy, hc_n(vWxz * 0.13) * 0.55 + mid * 0.30 + tcol.g * 0.5 + 0.12); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.36, 0.40, 0.47) * (0.85 + 0.25 * mid), sn); damp *= 1.0 - sn;${W.lowMode().simple ? ' diffuseColor.rgb *= 2.7;' : ''}`)   // simple lighting has no reflected light: lift the ground instead
           .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(0.97, 0.66, damp * (0.6 + 0.4 * mid));')
           .replace('#include <normal_fragment_maps>', `vec3 gn = mix(texture2D(nA, tuv).xyz, texture2D(nA, tuR).xyz, brk) * bw.x + mix(texture2D(nB, tuv).xyz, texture2D(nB, tuR).xyz, brk) * bw.y + texture2D(nC, tuv * 0.8).xyz * bw.z;
             gn = gn * 2.0 - 1.0; gn.xy *= mix(1.15, 0.6, damp); normal = perturbNormal2Arb(-vViewPosition, normal, gn, faceDirection);`);
@@ -1193,6 +1193,18 @@
     pm.dispose();
   };
   W.gateOpen = false; W.fogWall = null;
+  // a short sawn log that fits under the sitting pose (which was made for a chair): add it to whoever sits down
+  let logParts = null;
+  W.logSeat = function () {
+    if (!logParts) {
+      const mk = c => { const m = new THREE.MeshStandardMaterial({ roughness: 0.95, color: c }); return W.lowMat(W.triplanar(m, 'wood', 1.1, c)); };
+      const g = new THREE.CylinderGeometry(0.215, 0.235, 1.15, 14, 3), p = g.attributes.position; g.rotateZ(Math.PI / 2);
+      for (let i = 0; i < p.count; i++) { const k = 1 + Math.sin(p.getX(i) * 5 + Math.atan2(p.getY(i), p.getZ(i)) * 3) * 0.045; p.setY(i, p.getY(i) * k); p.setZ(i, p.getZ(i) * k); }
+      g.computeVertexNormals(); logParts = [g, [mk(0x2e241b), mk(0x5c4630), mk(0x5c4630)]];
+    }
+    const m = new THREE.Mesh(logParts[0], logParts[1]); m.position.set(0, 0.215, -0.33); m.castShadow = m.receiveShadow = true; return m;
+  };
+
   W.update = function (dt, t, camPos, cam) {
     HC.debugCam = cam;
     W.skyMat.uniforms.t.value = t;

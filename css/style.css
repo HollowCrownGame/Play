@@ -499,3 +499,7 @@ a { color: #d9b673; text-underline-offset: 3px; } a:hover { color: #f3dca6; }
 #title h1 { transition: transform 0.12s; user-select: none; }
 #title h1.clown { color: #ff8fb0; animation: honk 0.26s 9; }
 @keyframes honk { 50% { transform: rotate(2.4deg) scale(1.05); } }
+
+/* settings opened in the world: the panel steps aside so you can watch the picture change */
+@media (min-width: 900px) { #settings.live { background: none; justify-content: flex-end; padding-right: 2.5vw; } #settings.live .panel { max-width: 560px; } }
+#settings .detect.hidden { display: none; }

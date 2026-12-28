@@ -14,6 +14,7 @@
   HC.safeLevel = HC.lastCrash ? Math.min(2, (lastCrumb.fails || 0) + 1) : 0;   // 1 = safe graphics, 2 = also no sound
   HC.crumb = stage => { try { localStorage.setItem(CRUMB, JSON.stringify({ stage, fails: HC.safeLevel, at: Date.now() })); } catch (e) { } };
   HC.loadOk = () => { try { localStorage.removeItem(CRUMB); } catch (e) { } };
+  addEventListener('pagehide', () => HC.loadOk());   // closed or reloaded by the player: that is not a crash (a killed tab never gets to say goodbye)
   const KEY = 'hc_settings_v1';
   S.PRESETS = {
     // the lightest possible: tiny resolution, no lights, no textures, 30 fps cap, close view, enemies animate only up close
@@ -28,17 +29,18 @@
   S.v = Object.assign({ preset: 'medium', showFps: false, fov: 65, sens: 1, vMaster: 0.9, vMusic: 0.55, vSfx: 1.0, look: 'cycle', brightness: 1, dayLen: 16, autoTune: true, cinematic: true, flashes: true, shake: 1, uiScale: 1, subs: 'normal', uiSound: true, invertY: false }, S.PRESETS.medium);
 
   // ---- what is this device? The graphics chip (from WebGL), CPU cores, memory and screen size decide the preset.
+  let gpuName = null;                                // asked once: every look at the chip costs a graphics context, and browsers only allow a few
   HC.detectDevice = function () {
     const ua = navigator.userAgent, cores = navigator.hardwareConcurrency || 4, mem = navigator.deviceMemory || (/(iPhone|iPad)/.test(ua) ? 4 : 8);
     const touch = matchMedia('(pointer: coarse)').matches, crOS = /CrOS/.test(ua), dpr = window.devicePixelRatio || 1;
     const px = screen.width * screen.height * dpr * dpr;
-    let gpu = '';
-    try {
+    let gpu = gpuName || '';
+    if (gpuName === null) try {
       const c = document.createElement('canvas'), gl = c.getContext('webgl2') || c.getContext('webgl');
       if (gl) { const ext = gl.getExtension('WEBGL_debug_renderer_info'); gpu = String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER) || ''); const lose = gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext(); }
       else gpu = 'none';
     } catch (e) { }
-    const g = gpu.toLowerCase();
+    gpuName = gpu; const g = gpu.toLowerCase();
     // graphics tier: 0 = software / no GPU ... 5 = big desktop card
     let tier = 2;
     if (!gpu || g === 'none' || /swiftshader|llvmpipe|softpipe|basic render|microsoft basic|software/.test(g)) tier = 0;
@@ -80,11 +82,13 @@
     if (S.v.textures === 'flat' && S.v.preset === 'custom') S.v.textures = 'full';
     S.v.texFix1 = true; try { localStorage.setItem(KEY, JSON.stringify(S.v)); } catch (e) { }
   }
-  // the last load crashed: force the lightest settings (not saved, so Settings still shows the player's choice)
-  if (HC.safeLevel) Object.assign(S.v, S.PRESETS.potato, { renderScale: '0.4', viewDist: 0.5 });
+  // the last load crashed: force the lightest settings (not saved)
+  if (HC.safeLevel) Object.assign(S.v, S.PRESETS.potato, { renderScale: '0.4', viewDist: 0.5, preset: 'custom' });   // 'custom', so any preset can be picked again
   S.save = () => { try { localStorage.setItem(KEY, JSON.stringify(S.v)); } catch (e) { } };
-  // settings that only take effect when the world is (re)built
-  S.RESTART = new Set(['shadows', 'atmos', 'vegetation', 'terrain', 'bloom', 'lights', 'textures', 'lighting']);
+  // settings that are baked in while the world loads; everything else changes the picture straight away
+  S.RESTART = new Set(['terrain', 'textures', 'lighting']);
+  S.built = null;                                    // what this world was loaded with (js/game.js)
+  S.pending = () => S.built ? [...S.RESTART].filter(k => S.v[k] !== S.built[k]) : [];
   S.VEG = { off: 0, low: 0.45, high: 1 };
   S.TERRAIN = { potato: 110, low: 200, medium: 280, high: 350 };
   S.CROWD = { near: 0.55, normal: 1, far: 1.4 };   // how far away enemies are drawn, animated and thinking
@@ -134,18 +138,26 @@
     'Readability': ['uiScale', 'subs', 'flashes'],
     'Your world': ['dayLen', 'pvp'],
   };
+  function showPending() {
+    const el = document.getElementById('setPend'); if (!el) return; const p = S.pending(), N = { terrain: 'terrain detail', textures: 'textures', lighting: 'lighting' };
+    el.classList.toggle('hidden', !p.length);
+    if (p.length) el.firstElementChild.textContent = `Everything else is on now. Still waiting for a reload: ${p.map(k => N[k]).join(', ')}.${HC.Net && HC.Net.mode !== 'solo' ? ' (Reloading leaves this co-op world.)' : ''}`;
+  }
   S.open = function () {
     const box = document.getElementById('settingsBody'), by = new Map(FIELDS.map(f => [f[0], f])), list = [];
     Object.entries(GROUPS).forEach(([g, ks]) => { list.push(['', g, 'head']); ks.forEach(k => { if (by.has(k)) { list.push(by.get(k)); by.delete(k); } }); });
     by.forEach(f => list.push(f));
     box.innerHTML = list.map(([k, label, type, o]) => {
       if (type === 'head') return `<h3 class="shead">${label}</h3>`;
-      const note = S.RESTART.has(k) && HC.Game && HC.Game.started ? ' <span class="small">(next start)</span>' : '';
+      const note = S.RESTART.has(k) && HC.Game && HC.Game.started ? ' <span class="small">(needs a reload)</span>' : '';
       if (type === 'select') return `<label class="set"><span>${label}${note}</span><select data-k="${k}">${Object.entries(o).map(([v, t]) => `<option value="${v}" ${String(S.v[k]) === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
       if (type === 'range') return `<label class="set"><span>${label} <b data-out="${k}">${S.v[k]}</b></span><input type="range" data-k="${k}" min="${o[0]}" max="${o[1]}" step="${o[2]}" value="${S.v[k]}"></label>`;
       return `<label class="set"><span>${label}${note}</span><input type="checkbox" data-k="${k}" ${S.v[k] ? 'checked' : ''}></label>`;
     }).join('') + `<label class="set"><span>Sound check <span id="sndInfo" class="small"></span></span><button id="btnSndTest" type="button">Test sound</button></label>`;
     // "detect my device": shows what was found and picks the matching preset
+    box.insertAdjacentHTML('afterbegin', '<div id="setPend" class="set detect hidden"><span></span><button type="button">Save and reload now</button></div>');
+    box.querySelector('#setPend button').onclick = async e => { e.target.disabled = true; S.save(); try { await HC.Items.save(); } catch (x) { } location.reload(); };
+    showPending();
     const d0 = HC.detectDevice();
     box.insertAdjacentHTML('afterbegin', `<div class="set detect"><span>This device: <b>${d0.gpu.replace(/[<>&]/g, '')}</b><br><span class="small">${d0.cores} CPU cores · ${d0.mem} GB memory${d0.px ? ` · ${Math.round(d0.px / 1e6 * 10) / 10} MP screen` : ''}${d0.touch ? ' · touch' : ''} → suggested: <b>${d0.preset}</b></span></span><button id="btnDetect" type="button">Use suggested settings</button></div>`);
     box.querySelector('#btnDetect').onclick = () => { S.autoDetect(true); S.open(); S.apply(); };
@@ -161,9 +173,10 @@
       S.v[k] = v;
       if (k in S.PRESETS.medium) S.v.preset = 'custom';
       const out = box.querySelector(`[data-out="${k}"]`); if (out) out.textContent = v;
-      S.save(); S.apply();
+      S.save(); S.apply(); showPending();
       const ps = box.querySelector('[data-k="preset"]'); if (ps) ps.value = S.v.preset;
     });
+    document.getElementById('settings').classList.toggle('live', !!(HC.Game && HC.Game.started));   // in the world: keep the view clear beside the panel
     document.getElementById('settings').classList.remove('hidden');
   };
   S.close = () => document.getElementById('settings').classList.add('hidden');

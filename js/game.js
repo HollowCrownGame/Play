@@ -6,7 +6,7 @@
   const $ = id => document.getElementById(id);
   const G = HC.Game = { players: new Map(), enemies: new Map(), flags: {}, started: false, t: 0, bosses: {} };
   const opt = { cls: 'sword', name: 'Traveler', sens: 1, bloom: true };
-  let renderer, scene, camera, composer, finalPass, hemi, moon, lightPool = [];
+  let renderer, scene, camera, composer, finalPass, bloomPass, hemi, moon, lightPool = [];
   let me = null;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const vec = a => new V3(a[0], a[1], a[2]);
@@ -70,6 +70,77 @@
       });
     });
   }
+  // ---- the parts of the picture that Settings can switch while you play
+  // off-screen effects (glow, occlusion, mist, light shafts, film grade): built only when a setting asks for them
+  const wantPost = () => (SV().bloom || (SV().atmos || 'off') !== 'off') && !!(THREE.EffectComposer && THREE.UnrealBloomPass);
+  function buildPost() {
+    G.postSig = wantPost() ? 'post ' + (SV().atmos || 'off') : 'none';
+    if (!wantPost()) return;
+    const rt = new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: renderer.capabilities.isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType });
+    composer = new THREE.EffectComposer(renderer, rt);
+    composer.addPass(new THREE.RenderPass(scene, camera));
+    HC.Gfx.attach(composer, camera);                         // occlusion, ground mist, light shafts (js/gfx.js)
+    bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.5, 0.6, 0.9); bloomPass.enabled = !!SV().bloom; composer.addPass(bloomPass);
+    finalPass = new THREE.ShaderPass({
+      uniforms: { tDiffuse: { value: null }, res: { value: new THREE.Vector2(innerWidth, innerHeight) }, time: { value: 0 }, dmg: { value: 0 }, exposure: { value: 1.15 }, desat: { value: 0.1 }, grain: { value: SV().grain ? 1 : 0 }, cine: { value: SV().cinematic !== false ? 1 : 0 }, warm: { value: 0 } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+      fragmentShader: `uniform sampler2D tDiffuse; uniform vec2 res; uniform float time, dmg, exposure, desat, grain, cine, warm; varying vec2 vUv;
+        vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0); }
+        float rnd(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)) + time) * 43758.5453); }
+        float L(vec3 c){ float l = dot(c, vec3(0.299,0.587,0.114)); return l / (0.25 + l); }
+        // edge smoothing (the picture is drawn off-screen, where the browser's own antialiasing never reaches)
+        vec3 smoothEdge(vec2 u){
+          vec2 e = 1.0 / res; vec3 m = texture2D(tDiffuse, u).rgb;
+          float nw = L(texture2D(tDiffuse, u - e).rgb), ne = L(texture2D(tDiffuse, u + vec2(e.x, -e.y)).rgb), sw = L(texture2D(tDiffuse, u + vec2(-e.x, e.y)).rgb), se = L(texture2D(tDiffuse, u + e).rgb), c = L(m);
+          float lo = min(c, min(min(nw, ne), min(sw, se))), hi = max(c, max(max(nw, ne), max(sw, se)));
+          if (hi - lo < max(0.03, hi * 0.11)) return m;
+          vec2 d = vec2(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se)); float r = max((nw + ne + sw + se) * 0.03, 0.008), k = 1.0 / (min(abs(d.x), abs(d.y)) + r);
+          d = clamp(d * k, -8.0, 8.0) * e;
+          vec3 a = 0.5 * (texture2D(tDiffuse, u + d * -0.1667).rgb + texture2D(tDiffuse, u + d * 0.1667).rgb);
+          vec3 b = a * 0.5 + 0.25 * (texture2D(tDiffuse, u - d * 0.5).rgb + texture2D(tDiffuse, u + d * 0.5).rgb);
+          float lb = L(b); return lb < lo || lb > hi ? a : b;
+        }
+        void main(){
+          vec3 c = aces(smoothEdge(vUv) * exposure);
+          float l = dot(c, vec3(0.299,0.587,0.114)); c = mix(c, vec3(l), desat);
+          c = pow(c, vec3(1.0/2.2));
+          // film grade: steel-blue shadows, ember highlights, a firm S-curve and a true black
+          float lg = dot(c, vec3(0.299,0.587,0.114));
+          vec3 graded = c * mix(vec3(0.92, 0.99, 1.07), vec3(1.07, 1.0, 0.89), smoothstep(0.10, 0.62, lg));
+          graded = mix(graded, graded * graded * (3.0 - 2.0 * graded), 0.42);
+          c = mix(c, clamp(graded * 1.06, 0.0, 1.0), cine);
+          vec2 d = vUv - 0.5; float v = smoothstep(0.92, 0.28, length(d * vec2(1.05, 1.0)));
+          c *= mix(mix(0.8, 0.42, grain), 1.0, v); c = mix(c, vec3(0.42,0.01,0.0), dmg * (1.0 - v) * 0.9);
+          c += (rnd(vUv * 731.0) - 0.5) * (0.004 + 0.026 * grain * (1.0 - lg));
+          gl_FragColor = vec4(c, 1.0);
+        }`,
+    });
+    composer.addPass(finalPass);
+    renderer.toneMapping = THREE.NoToneMapping; renderer.outputEncoding = THREE.LinearEncoding;
+  }
+  function dropPost() {
+    if (!composer) return;
+    [composer.renderTarget1, composer.renderTarget2].forEach(t => { if (t.depthTexture) t.depthTexture.dispose(); t.dispose(); });
+    if (bloomPass.dispose) bloomPass.dispose(); if (HC.Gfx.pass) HC.Gfx.pass.dispose();
+    composer = finalPass = bloomPass = null; HC.Gfx.pass = null;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.outputEncoding = THREE.sRGBEncoding; renderer.setRenderTarget(null);
+  }
+  function setLights(n) {
+    while (lightPool.length > n) scene.remove(lightPool.pop());
+    while (lightPool.length < n) { const l = new THREE.PointLight(0xffa050, 0, 10, 2); scene.add(l); lightPool.push(l); }
+  }
+  function refreshMaterials() { scene.traverse(o => { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { m.needsUpdate = true; }); }); }
+  function applyGfx() {
+    const v = SV(); let stale = false;
+    const sig = wantPost() ? 'post ' + (v.atmos || 'off') : 'none';
+    if (sig !== G.postSig) { const had = !!composer; dropPost(); buildPost(); setScale(DR.scale); stale = had !== !!composer; }
+    if (bloomPass) bloomPass.enabled = !!v.bloom;
+    if (HC.Gfx.setShadows(v.shadows || 'off')) stale = true;
+    HC.Gfx.setPlants(v.vegetation || 'off');
+    setLights(+v.lights || 0);
+    if (stale) refreshMaterials();
+  }
+
   function initRenderer() {
     renderer = new THREE.WebGLRenderer({ antialias: !HC.lowMem, powerPreference: HC.lowMem ? 'default' : 'high-performance' });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, HC.lowMem ? 1 : 1.5));
@@ -86,53 +157,11 @@
     // cinematic: a cold rim light from the far side of the moon, so figures separate from the dark as silhouettes
     G.rim = new THREE.DirectionalLight(0x7088b8, 0); G.rim.position.set(-40, 25, 80); scene.add(G.rim);
     scene.add(new THREE.AmbientLight(0x202024, 0.25));
-    for (let i = 0; i < (SV().lights !== undefined ? +SV().lights : 6); i++) { const l = new THREE.PointLight(0xffa050, 0, 10, 2); scene.add(l); lightPool.push(l); }
+    setLights(SV().lights !== undefined ? +SV().lights : 6);
     camera.fov = SV().fov;
-    DR.scale = SV().renderScale === 'auto' ? Math.min(window.devicePixelRatio, HC.phoneScreen ? 1.5 : 1.0) : parseFloat(SV().renderScale);
+    G.rsWas = String(SV().renderScale); DR.scale = SV().renderScale === 'auto' ? autoScale() : parseFloat(SV().renderScale);
     renderer.setPixelRatio(DR.scale);
-    if (opt.bloom && THREE.EffectComposer && THREE.UnrealBloomPass) {
-      const rt = new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: renderer.capabilities.isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType });
-      composer = new THREE.EffectComposer(renderer, rt);
-      composer.addPass(new THREE.RenderPass(scene, camera));
-      HC.Gfx.attach(composer, camera);                         // occlusion, ground mist, light shafts (js/gfx.js)
-      composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.5, 0.6, 0.9));
-      finalPass = new THREE.ShaderPass({
-        uniforms: { tDiffuse: { value: null }, res: { value: new THREE.Vector2(innerWidth, innerHeight) }, time: { value: 0 }, dmg: { value: 0 }, exposure: { value: 1.15 }, desat: { value: 0.1 }, grain: { value: SV().grain ? 1 : 0 }, cine: { value: SV().cinematic !== false ? 1 : 0 }, warm: { value: 0 } },
-        vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-        fragmentShader: `uniform sampler2D tDiffuse; uniform vec2 res; uniform float time, dmg, exposure, desat, grain, cine, warm; varying vec2 vUv;
-          vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0); }
-          float rnd(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)) + time) * 43758.5453); }
-          float L(vec3 c){ float l = dot(c, vec3(0.299,0.587,0.114)); return l / (0.25 + l); }
-          // edge smoothing (the picture is drawn off-screen, where the browser's own antialiasing never reaches)
-          vec3 smoothEdge(vec2 u){
-            vec2 e = 1.0 / res; vec3 m = texture2D(tDiffuse, u).rgb;
-            float nw = L(texture2D(tDiffuse, u - e).rgb), ne = L(texture2D(tDiffuse, u + vec2(e.x, -e.y)).rgb), sw = L(texture2D(tDiffuse, u + vec2(-e.x, e.y)).rgb), se = L(texture2D(tDiffuse, u + e).rgb), c = L(m);
-            float lo = min(c, min(min(nw, ne), min(sw, se))), hi = max(c, max(max(nw, ne), max(sw, se)));
-            if (hi - lo < max(0.03, hi * 0.11)) return m;
-            vec2 d = vec2(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se)); float r = max((nw + ne + sw + se) * 0.03, 0.008), k = 1.0 / (min(abs(d.x), abs(d.y)) + r);
-            d = clamp(d * k, -8.0, 8.0) * e;
-            vec3 a = 0.5 * (texture2D(tDiffuse, u + d * -0.1667).rgb + texture2D(tDiffuse, u + d * 0.1667).rgb);
-            vec3 b = a * 0.5 + 0.25 * (texture2D(tDiffuse, u - d * 0.5).rgb + texture2D(tDiffuse, u + d * 0.5).rgb);
-            float lb = L(b); return lb < lo || lb > hi ? a : b;
-          }
-          void main(){
-            vec3 c = aces(smoothEdge(vUv) * exposure);
-            float l = dot(c, vec3(0.299,0.587,0.114)); c = mix(c, vec3(l), desat);
-            c = pow(c, vec3(1.0/2.2));
-            // film grade: steel-blue shadows, ember highlights, a firm S-curve and a true black
-            float lg = dot(c, vec3(0.299,0.587,0.114));
-            vec3 graded = c * mix(vec3(0.92, 0.99, 1.07), vec3(1.07, 1.0, 0.89), smoothstep(0.10, 0.62, lg));
-            graded = mix(graded, graded * graded * (3.0 - 2.0 * graded), 0.42);
-            c = mix(c, clamp(graded * 1.06, 0.0, 1.0), cine);
-            vec2 d = vUv - 0.5; float v = smoothstep(0.92, 0.28, length(d * vec2(1.05, 1.0)));
-            c *= mix(mix(0.8, 0.42, grain), 1.0, v); c = mix(c, vec3(0.42,0.01,0.0), dmg * (1.0 - v) * 0.9);
-            c += (rnd(vUv * 731.0) - 0.5) * (0.004 + 0.026 * grain * (1.0 - lg));
-            gl_FragColor = vec4(c, 1.0);
-          }`,
-      });
-      composer.addPass(finalPass);
-      renderer.toneMapping = THREE.NoToneMapping; renderer.outputEncoding = THREE.LinearEncoding;
-    }
+    buildPost();
     // cinematic frame (plain DOM, costs nothing on the GPU): letterbox bars that slide in for big moments, and a soft
     // lens vignette for devices without the post-processing pass (that pass draws its own)
     const cineEl = (id, css) => { let e = document.getElementById(id); if (!e) { e = document.createElement('div'); e.id = id; $('game').appendChild(e); } e.style.cssText = css; return e; };
@@ -148,7 +177,7 @@
   document.querySelectorAll('.cls').forEach(b => b.onclick = () => { document.querySelectorAll('.cls').forEach(x => x.classList.remove('sel')); b.classList.add('sel'); opt.cls = b.dataset.cls; });
   const SV = () => HC.Settings.v;
   function readOpts() {
-    opt.name = ($('inName').value.trim() || 'Traveler').slice(0, 14); opt.bloom = SV().bloom; opt.sens = SV().sens;
+    opt.name = ($('inName').value.trim() || 'Traveler').slice(0, 14); opt.sens = SV().sens;
     if (!(HC.Access && HC.Access.guest)) try { localStorage.setItem('hc_name', opt.name); } catch (e) { }
     if (HC.safeLevel < 2) { A.init(); A.resume(); }
     HC.Settings.apply();
@@ -167,7 +196,12 @@
     if (G.started && Net.mode === 'host' && !!v.pvp !== !!G.pvp) { G.pvp = !!v.pvp; message(G.pvp ? 'PvP is ON in your world.' : 'PvP is off in your world.'); if (G.isPublic) listPublic(); }
     if (W.ash) W.ash.visible = v.particles !== false;
     show('fps', !!v.showFps && G.started);
-    if (renderer && v.renderScale !== 'auto') { setScale(parseFloat(v.renderScale)); }
+    if (renderer && G.started) {
+      if (String(v.renderScale) !== G.rsWas) { G.rsWas = String(v.renderScale); G.drMin = undefined; DR.acc = DR.n = 0; setScale(v.renderScale === 'auto' ? autoScale() : parseFloat(v.renderScale)); }
+      applyGfx();
+      AT.bad = 0; AT.cool = Math.max(AT.cool, 30);         // you just chose something: auto-optimize keeps its hands off for a while
+      G.frozenFrame = false; G.preview = true;              // paused behind the menu: draw the picture again with the new settings
+    }
   };
   try { $('inName').value = localStorage.getItem('hc_name') || ''; } catch (e) { }
   if (HC.lastCrash) $('netStatus').textContent = `Last time the game stopped loading at: ${HC.lastCrash.stage}. ` +
@@ -235,6 +269,7 @@
   // ================================================================ start
   function beginGame() {
     if (G.booting) return; G.booting = true;
+    HC.Settings.built = { terrain: SV().terrain, textures: SV().textures, lighting: SV().lighting };   // the choices that are baked in while loading
     show('title', false); show('lobby', false); show('loading');
     setTimeout(() => {
       HC.crumb('starting the 3D renderer');
@@ -1399,6 +1434,7 @@
       rig.play(idle, { at: Math.random() });
       rig.root.position.set(pos.x, W.heightAt(pos.x, pos.z) - sitDrop, pos.z); rig.root.rotation.y = Math.atan2(faceTo.x - pos.x, faceTo.z - pos.z);
       scene.add(rig.root); W.addCircle(pos.x, pos.z, 0.6);
+      if (/^Sitting/.test(idle)) rig.root.add(W.logSeat());
       rig.idle = idle; rig.talk = talkClip; rig.npc = id;
       addInter({ pos: o.talkAt || pos.clone(), r: o.r || 2.8, label: o.label || `Speak with ${HC.NPCS[id].name}`, act: () => { if (o.act) o.act(); else talkNPC(id); rig.play(talkClip); rig.talkT = 6; } });
       if (id === 'hollis') rig.attach('sword', 'hand_r', { mode: 'grip' });
@@ -1659,6 +1695,7 @@
   // dynamic resolution: keep ~45+ fps on modest GPUs by scaling the render resolution
   const DR = { scale: Math.min(window.devicePixelRatio, 1.25), acc: 0, n: 0 };
   const FPS = { acc: 0, n: 0 };
+  const autoScale = () => Math.min(window.devicePixelRatio, HC.phoneScreen ? 1.5 : 1.0);
   function setScale(s) {
     DR.scale = s; renderer.setPixelRatio(s); renderer.setSize(innerWidth, innerHeight);
     if (composer) { composer._pixelRatio = s; composer.setSize(innerWidth, innerHeight); finalPass.uniforms.res.value.set(innerWidth * s, innerHeight * s); }
@@ -1703,18 +1740,15 @@
     // 4. enemy detail
     if (v.crowd !== 'near') { v.crowd = v.crowd === 'far' ? 'normal' : 'near'; v.preset = 'custom'; return said('reduced far-away enemy detail'); }
     // 4b. mist & occlusion, then shadows
-    if (HC.Gfx.pass && HC.Gfx.pass.enabled) { HC.Gfx.pass.enabled = false; v.atmos = 'off'; v.preset = 'custom'; return said('turned off ambient occlusion and ground mist'); }
-    if (HC.Gfx.shadows && moon.castShadow) { moon.castShadow = false; HC.Gfx.shadows = false; v.shadows = 'off'; v.preset = 'custom'; return said('turned off shadows'); }
+    if (HC.Gfx.pass) { v.atmos = 'off'; v.preset = 'custom'; applyGfx(); return said('turned off ambient occlusion and ground mist'); }
+    if (HC.Gfx.shadows) { v.shadows = 'off'; v.preset = 'custom'; applyGfx(); return said('turned off shadows'); }
     // 5. glow / post effects
     if (composer) {
-      composer = null; finalPass = null; HC.Gfx.pass = null; v.bloom = false; v.grain = false; v.preset = 'custom';
-      renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.outputEncoding = THREE.sRGBEncoding;
-      scene.traverse(o => { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { m.needsUpdate = true; }); });
+      v.bloom = false; v.grain = false; v.atmos = 'off'; v.preset = 'custom'; applyGfx();
       return said('turned off glow effects');
     }
     // 6. dynamic lights
-    const lit = lightPool.filter(l => l.visible);
-    if (lit.length > 1) { lit.slice(Math.max(1, Math.floor(lit.length / 2))).forEach(l => { l.visible = false; l.intensity = 0; }); lightPool = lightPool.filter(l => l.visible); v.lights = lightPool.length; v.preset = 'custom'; return said('used fewer lights'); }
+    if (lightPool.length > 1) { v.lights = Math.max(1, Math.floor(lightPool.length / 2)); v.preset = 'custom'; applyGfx(); return said('used fewer lights'); }
     // 7. a steady 30 fps instead of an uneven one
     if (!(+v.fpsCap) || +v.fpsCap > 30) { v.fpsCap = 30; v.preset = 'custom'; return said('limited the frame rate to 30'); }
     // 8. the heaviest switches need a restart: set them for next time. (Textures stay on: switching them off made
@@ -1738,7 +1772,9 @@
     const paused = G.isPaused();
     A.setPaused(paused);
     if (paused) {
-      if (!G.frozenFrame) { G.frozenFrame = true; if (composer) composer.render(); else renderer.render(scene, camera); }
+      if (!G.frozenFrame) { G.frozenFrame = true;
+        if (G.preview) { G.preview = false; W.update(0, G.t, camera.position, camera); envUpdate(20); lightsUpdate(); HC.Gfx.tick(0, G.t, camera, me); }
+        if (composer) composer.render(); else renderer.render(scene, camera); }
       last = now; return;
     }
     G.frozenFrame = false;
@@ -2241,7 +2277,8 @@
     const sunset = out && look !== 'day' && look !== 'night' ? Math.max(0, 1 - Math.abs(dv - 0.5) * 2.4) : 0;   // dawn and dusk glow amber
     tmpC.setHex(e.fog).lerp(_c1.setHex(me.zone === 'forest' ? 0x4a544e : 0x6a727c), dv).lerp(_c3.setHex(0x9a6448), sunset * 0.55).lerp(_c2.setHex(0x2c0c0a), bl * 0.8);
     scene.fog.color.lerp(tmpC, k); scene.background.copy(scene.fog.color);
-    const hemiT = e.hemi + (0.9 - e.hemi) * dv + 0.12 * bl, moonT = e.moon + (1.75 - e.moon) * dv;
+    const plain = (HC.Settings.built || SV()).lighting === 'simple' ? 0.24 * (1 - dv) : 0;   // no reflections on simple lighting: a little more fill
+    const hemiT = e.hemi + (0.9 - e.hemi) * dv + 0.12 * bl + plain, moonT = e.moon + (1.75 - e.moon) * dv;
     hemi.intensity += (hemiT - hemi.intensity) * k; moon.intensity += (moonT - moon.intensity) * k;
     if (G.rim) { const rimT = SV().cinematic !== false ? (out ? 0.32 : 0.12) * (1 - 0.6 * dv) : 0; G.rim.intensity += (rimT - G.rim.intensity) * k; G.rim.color.lerp(_c1.setHex(bl ? 0xa04030 : 0x7088b8), k); }
     moon.color.lerp(_c3.setHex(0x9aa4c0).lerp(_c1.setHex(0xfff0dc), dv).lerp(_c2.setHex(0xff4a30), bl), k);
