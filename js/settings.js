@@ -26,7 +26,7 @@
     high: { shadows: 'high', atmos: 'high', weather: true, renderScale: 'auto', viewDist: 1.0, vegetation: 'high', terrain: 'high', bloom: true, grain: true, lights: 8, animLod: true, textures: 'full', lighting: 'full', particles: true, fpsCap: 0, crowd: 'far' },
     ultra: { shadows: 'high', atmos: 'high', weather: true, renderScale: '1', viewDist: 1.35, vegetation: 'high', terrain: 'high', bloom: true, grain: true, lights: 8, animLod: false, textures: 'full', lighting: 'full', particles: true, fpsCap: 0, crowd: 'far' },
   };
-  S.v = Object.assign({ preset: 'medium', showFps: false, fov: 65, sens: 1, vMaster: 0.9, vMusic: 0.55, vSfx: 1.0, look: 'cycle', brightness: 1, dayLen: 16, autoTune: true, cinematic: true, flashes: true, shake: 1, uiScale: 1, subs: 'normal', uiSound: true, invertY: false }, S.PRESETS.medium);
+  S.v = Object.assign({ preset: 'medium', showFps: false, fov: 65, sens: 1, vMaster: 0.9, vMusic: 0.55, vSfx: 1.0, look: 'cycle', brightness: 1, dayLen: 16, autoTune: true, cinematic: true, flashes: true, shake: 1, uiScale: 1, subs: 'normal', uiSound: true, invertY: false, menu3d: '3d' }, S.PRESETS.medium);
 
   // ---- what is this device? The graphics chip (from WebGL), CPU cores, memory and screen size decide the preset.
   let gpuName = null;                                // asked once: every look at the chip costs a graphics context, and browsers only allow a few
@@ -120,6 +120,7 @@
     ['cinematic', 'Cinematic look (colour grade, letterbox for big moments, handheld camera)', 'check'],
     ['animLod', 'Reduce animation rate for distant enemies', 'check'],
     ['showFps', 'Show FPS', 'check'],
+    ['menu3d', 'Castle on the title screen', 'select', { '3d': '3D', '2d': '2D (the original, lighter)' }],
     ['fov', 'Field of view', 'range', [50, 90, 1]],
     ['sens', 'Mouse sensitivity', 'range', [0.3, 2.5, 0.1]],
     ['vMaster', 'Master volume', 'range', [0, 1, 0.05]],
@@ -130,7 +131,7 @@
   FIELDS.push(['shake', 'Camera shake', 'range', [0, 1.5, 0.1]], ['invertY', 'Invert vertical look', 'check'], ['uiScale', 'HUD size', 'range', [0.8, 1.5, 0.05]],
     ['subs', 'Subtitles and messages', 'select', { normal: 'Normal', large: 'Large', boxed: 'Large, on a dark box' }], ['uiSound', 'Menu sounds', 'check']);
   const GROUPS = {
-    'Quality': ['preset', 'autoTune', 'renderScale', 'fpsCap', 'showFps'],
+    'Quality': ['preset', 'autoTune', 'renderScale', 'fpsCap', 'showFps', 'menu3d'],
     'Light & atmosphere': ['shadows', 'atmos', 'lighting', 'lights', 'bloom', 'grain', 'cinematic', 'look', 'brightness', 'weather', 'particles'],
     'World detail': ['viewDist', 'vegetation', 'terrain', 'textures', 'crowd', 'animLod'],
     'Sound': ['vMaster', 'vMusic', 'vSfx', 'uiSound'],

@@ -247,10 +247,11 @@
 
   // ------------------------------------------------------------------ public worlds (anyone can drop in)
   // lobbies/{code}: { code, host (uid), hostName, players, max, pvp, at }. The host refreshes it every 15 s;
-  // listings older than 45 s are treated as gone (a closed tab cannot delete its own listing).
+  // A closed tab cannot delete its own listing, so old ones linger. "at" is the host's own clock, and people's clocks are
+  // often minutes apart, so age only decides the order (freshest first); a dead world is found out by knocking on it.
   O.listLobby = (code, o) => B.set('lobbies/' + code, Object.assign({ code, host: O.uid, at: Date.now() }, o));
   O.unlistLobby = code => B.del('lobbies/' + code).catch(() => { });
-  O.publicLobbies = async () => (await B.list('lobbies')).filter(l => Date.now() - (l.at || 0) < 45000 && (l.players || 0) < (l.max || 4));
+  O.publicLobbies = async () => (await B.list('lobbies')).filter(l => Date.now() - (l.at || 0) < 15 * 60000 && (l.players || 0) < (l.max || 4)).sort((a, b) => (b.at || 0) - (a.at || 0));
 
   // ------------------------------------------------------------------ who is playing where (for commands across servers)
   // presence/{uid}: { uid, name, where ('solo' | lobby code), pid, at } - refreshed every 20 s while in a world

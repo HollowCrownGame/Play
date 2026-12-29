@@ -220,30 +220,53 @@
   // ---- public worlds: join a random open one, or open your own that anyone can drop into
   const OL = () => HC.Online && HC.Online.ready ? HC.Online : null;
   $('btnPublic').onclick = async () => {
-    readOpts(); Net.handler = onNet; $('netStatus').textContent = 'Looking for a public world...';
-    let list = [];
-    try { list = OL() ? await OL().publicLobbies() : []; } catch (e) { list = []; }
-    list = list.filter(l => l.host !== (OL() && OL().uid)).sort(() => Math.random() - 0.5);
+    if (G.seeking || G.booting) return; G.seeking = true;
+    readOpts(); $('netStatus').textContent = 'Looking for a public world...';
+    joinPublic(await openWorlds(), hostPublic);
+  };
+  // the public worlds to try, freshest first (your own old listing last: usually it is just a tab you closed)
+  async function openWorlds() {
+    G.listErr = null; if (!OL()) return [];
+    const mine = l => l.host === OL().uid ? 1 : 0;
+    try { return (await OL().publicLobbies()).filter(l => l.code !== Net.code).sort((a, b) => mine(a) - mine(b)).slice(0, 8); } catch (e) { console.warn('public worlds', e); G.listErr = e; return []; }
+  }
+  function joinPublic(list, otherwise) {
     const tryJoin = i => {
-      if (i >= list.length) return hostPublic();
-      const L = list[i];
+      if (i >= list.length) return otherwise();
+      const L = list[i]; let done = false;
       $('netStatus').textContent = `Joining ${L.hostName || 'a traveler'}'s world (${L.players || 1}/${L.max || 6}${L.pvp ? ', PvP on' : ''})...`;
       Net.close(); Net.handler = onNet;
       Net.join(L.code, {
-        status: t => $('netStatus').textContent = t,
-        ready: () => { G.worldCode = L.code; G.isPublic = true; Net.send({ t: 'hello', name: opt.name, cls: opt.cls }); $('lobbyCode').textContent = L.code; show('title', false); show('lobby'); show('btnStart', false); show('lobbyWait'); },
-        error: () => tryJoin(i + 1),
+        patience: 10000,
+        status: t => { if (!done) $('netStatus').textContent = t; },
+        ready: () => { G.worldCode = L.code; G.isPublic = true; Net.send({ t: 'hello', name: opt.name, cls: opt.cls }); $('lobbyCode').textContent = L.code; show('title', false); show('lobby'); show('btnStart', false); show('lobbyWait'); $('lobbyWait').textContent = 'The world is waking. You go in as soon as it is ready...'; },
+        error: () => { if (done) return; done = true; tryJoin(i + 1); },       // full, gone or unreachable: try the next one
       });
     };
     tryJoin(0);
-  };
+  }
   function hostPublic() {
+    show('lobby', false); show('title');
     $('netStatus').textContent = 'No open worlds right now - opening yours for others to join...';
     Net.close(); Net.handler = onNet; Net.maxPlayers = 6;
     Net.host({
-      ready: code => { G.worldCode = code; G.isPublic = true; G.roster = [{ pid: 'p0', name: opt.name, cls: opt.cls, slot: 0 }]; beginGame(); listPublic(); },
-      error: e => $('netStatus').textContent = e,
+      ready: async code => {
+        G.worldCode = code; G.isPublic = true; G.roster = [{ pid: 'p0', name: opt.name, cls: opt.cls, slot: 0 }]; listPublic();
+        // two people pressing the button together would each open a world of their own: look once more, and if another one
+        // appeared, the lower code stays and the other joins it
+        await new Promise(r => setTimeout(r, 2500));
+        const other = Net.conns.size ? [] : (await openWorlds()).filter(l => l.host !== (OL() && OL().uid) && Math.abs((l.at || 0) - Date.now()) < 10 * 60000 && l.code < code);
+        if (!other.length || Net.conns.size) return beginGame();
+        clearTimeout(G.listT); OL().unlistLobby(code); G.isPublic = false;
+        joinPublic(other, () => { $('netStatus').textContent = ''; soloPublic(); });
+      },
+      error: e => { G.seeking = false; $('netStatus').textContent = e; },
     });
+  }
+  // nobody answered the second time either: open the world without looking again
+  function soloPublic() {
+    show('lobby', false); Net.close(); Net.handler = onNet; Net.maxPlayers = 6;
+    Net.host({ ready: code => { G.worldCode = code; G.isPublic = true; G.roster = [{ pid: 'p0', name: opt.name, cls: opt.cls, slot: 0 }]; listPublic(); beginGame(); }, error: e => { G.seeking = false; $('netStatus').textContent = e; } });
   }
   function listPublic() {
     if (!G.isPublic || Net.mode !== 'host' || !OL()) return;
@@ -293,7 +316,8 @@
         me.spawn = W.START.clone(); me.camPitch = 0.12;
         G.horror = { appT: 30 + Math.random() * 30, stepT: 45 + Math.random() * 40, mimicT: 80 + Math.random() * 60, bellT: 60 };
         show('loading', false); show('hud'); G.started = true; G.applySettings();
-        if (Net.mode === 'host') G.pvp = !!SV().pvp;
+        if (Net.mode === 'host') { G.pvp = !!SV().pvp; Net.broadcast({ t: 'start', flags: G.flags }); hostTicker(); }   // (whoever arrived while the world was still loading goes in now)
+        if (G.isPublic && G.listErr) message(`Could not look for other public worlds (${G.listErr.code || G.listErr.message}). ${G.listErr.code === 'permission-denied' ? 'The Maker needs to publish the latest firestore.rules (SETUP.md).' : 'Check your connection.'}`);
         setTimeout(presence, 1500);
         if (G.isPublic) message(`Public world ${G.worldCode}: other players can drop in any time.${G.pvp ? ' PvP is ON.' : ''}`);
         applyFlagsVisuals();
@@ -1792,6 +1816,19 @@
     else renderer.render(scene, camera);
     // screenshot asked for (js/qol.js, F2): read the frame now, before the browser clears the drawing buffer
     if (G.shotCb) { const cb = G.shotCb; G.shotCb = null; try { cb(renderer.domElement.toDataURL('image/png')); } catch (e) { cb(null); } }
+  }
+  // Browsers stop drawing a tab you can't see, and the whole world runs on that beat. A host who looks at another window
+  // would freeze it for everyone: a worker's clock (which is never paused) keeps the world going meanwhile.
+  function hostTicker() {
+    if (G.ticker) return;
+    try {
+      G.ticker = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 50);'], { type: 'text/javascript' })));
+      G.ticker.onmessage = () => {
+        if (!document.hidden || !G.started || G.ended || Net.mode !== 'host' || !Net.conns.size) return;
+        const now = performance.now(); let dt = Math.min(0.2, (now - last) / 1000); if (dt < 0.03) return; last = now;
+        for (; dt > 0.001; dt -= 0.05) { const s = Math.min(0.05, dt); G.t += s; update(s); }
+      };
+    } catch (e) { console.warn('ticker', e); }
   }
   function update(dt) {
     if (!me) return;

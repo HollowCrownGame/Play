@@ -32,8 +32,20 @@
     const c = code();
     const peer = new Peer(PREFIX + c, await peerOpts());
     N.peer = peer; N.mode = 'host'; N.pid = 'p0'; N.code = c;
-    peer.on('open', () => cb.ready(c));
+    // The signal server forgets a host whose line to it drops (sleep, a Wi-Fi hiccup, a long time in the background).
+    // Players already here are not affected, but nobody new could find the world: so keep ringing back.
+    let opened = false;
+    peer.on('disconnected', () => {
+      if (!opened) return; clearTimeout(N.redial);
+      N.redial = setTimeout(function again() {
+        if (N.peer !== peer || peer.destroyed || !peer.disconnected) return;
+        try { peer.reconnect(); } catch (e) { }
+        N.redial = setTimeout(again, 5000);
+      }, 1000);
+    });
+    peer.on('open', () => { if (opened) return; opened = true; cb.ready(c); });
     peer.on('error', e => {
+      if (opened) { console.warn('signal server:', e.type); return; }          // the world is already running: the lines above deal with it
       if (e.type === 'unavailable-id') { peer.destroy(); N.host(cb); }
       else cb.error('Connection error: ' + e.type);
     });
@@ -72,14 +84,14 @@
       conn.on('open', () => { opened = true; cb.ready(); });
       conn.on('data', m => {
         if (m.t === 'welcome') N.pid = m.pid;
-        if (m.t === 'full') cb.error('That journey is full.');
+        if (m.t === 'full') { N.hostConn = null; cb.error('That journey is full.'); return; }
         N.handler && N.handler(m, 'p0');
       });
-      conn.on('close', () => N.handler && N.handler({ t: 'hostLost' }, 'p0'));
+      conn.on('close', () => N.hostConn === conn && N.handler && N.handler({ t: 'hostLost' }, 'p0'));     // (not when we hung up ourselves)
       // the code was valid (no 'peer-unavailable' error) but no link formed: the network blocks direct connections
       setTimeout(() => fail(N.relay
         ? 'Could not reach the host, even through the relay. Check the code and that the host is still in the lobby.'
-        : 'Found the journey, but this network blocks direct connections between devices (common on school and work Wi-Fi). The Maker can switch on the relay (SETUP.md, part 6).'), 20000);
+        : 'Found the journey, but this network blocks direct connections between devices (common on school and work Wi-Fi). The Maker can switch on the relay (SETUP.md, part 6).'), cb.patience || 20000);
     });
     peer.on('error', e => fail(e.type === 'peer-unavailable' ? 'No journey found with that code. Check it, and that the host is still in the lobby.'
       : e.type === 'network' || e.type === 'server-error' || e.type === 'socket-error' ? 'Could not reach the co-op signal server (the network may block it).'
@@ -100,7 +112,8 @@
     N.conns.forEach(v => { if (v.pid === pid && v.conn.open) v.conn.send(m); });
   };
   N.close = function () {
-    try { N.peer && N.peer.destroy(); } catch (e) { }
-    N.conns.clear(); N.peer = null; N.hostConn = null; N.mode = 'solo'; N.pid = 'p0';
+    const p = N.peer; N.peer = null; N.hostConn = null; clearTimeout(N.redial);
+    try { p && p.destroy(); } catch (e) { }
+    N.conns.clear(); N.mode = 'solo'; N.pid = 'p0';
   };
 })();
